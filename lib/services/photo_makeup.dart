@@ -452,6 +452,43 @@ class MakeupDesign {
     }, _rightLash);
   }
 
+  // Only explicit hand corrections are persisted, never inferred landmarks.
+  Map<String, Object> get manualEdits => {
+    for (final entry in _points.entries)
+      if (entry.value.isNotEmpty)
+        entry.key.name: [
+          for (final point in entry.value.entries)
+            [point.key, point.value.dx, point.value.dy],
+        ],
+  };
+
+  MakeupDesign withManualEdits(Map<dynamic, dynamic> edits) {
+    const invalid = FormatException('无法读取微调信息');
+    final points = <MakeupPart, Map<int, Offset>>{};
+    for (final entry in edits.entries) {
+      final part = MakeupPart.values
+          .where((p) => p.name == entry.key)
+          .firstOrNull;
+      final raw = entry.value;
+      if (part == null || raw is! List || raw.length > 256) throw invalid;
+      final offsets = <int, Offset>{};
+      for (final item in raw) {
+        if (item case [int i, num x, num y]
+            when i >= 0 &&
+                i < (part == MakeupPart.lashes ? 20 : 256) &&
+                x.abs() <= 1 &&
+                y.abs() <= 1 &&
+                !offsets.containsKey(i)) {
+          offsets[i] = Offset(x.toDouble(), y.toDouble());
+        } else {
+          throw invalid;
+        }
+      }
+      if (offsets.isNotEmpty) points[part] = offsets;
+    }
+    return MakeupDesign._(_layers, points, _rightLash);
+  }
+
   MakeupDesign resetPoints(MakeupPart part) =>
       MakeupDesign._(_layers, {..._points}..remove(part), _rightLash);
 }

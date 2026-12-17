@@ -35,6 +35,8 @@ class MainActivity : FlutterActivity() {
                 @Suppress("DEPRECATION")
                 val info = packageManager.getPackageInfo(packageName, 0)
                 result.success(info.versionName)
+            } else if (call.method == "getDraftDirectory") {
+                result.success(java.io.File(noBackupFilesDir, "MakeupDrafts").absolutePath)
             } else {
                 result.notImplemented()
             }

@@ -42,6 +42,7 @@ class MakeupControls extends StatefulWidget {
     this.recipes,
     this.onLashStudio,
     this.initialLashRight,
+    this.plan,
   });
 
   final bool enabled;
@@ -56,6 +57,7 @@ class MakeupControls extends StatefulWidget {
   final MakeupRecipes? recipes;
   final Future<bool?> Function(bool right)? onLashStudio;
   final bool? initialLashRight;
+  final Object? plan;
 
   @override
   State<MakeupControls> createState() => _MakeupControlsState();
@@ -81,7 +83,9 @@ class _MakeupControlsState extends State<MakeupControls> {
   MakeupLookGroup? _group = MakeupLookGroup.daily;
   int _shelfRevision = 0;
   bool? _eye;
-  final Map<(MakeupPart, bool?), MakeupLayer> _muted = {};
+  final _mutedByPlan = <Object?, Map<(MakeupPart, bool?), MakeupLayer>>{};
+  Map<(MakeupPart, bool?), MakeupLayer> get _muted =>
+      _mutedByPlan.putIfAbsent(widget.plan, () => {});
   MakeupLayer get _effect => _part == MakeupPart.lashes
       ? widget.design.lash(_eye == true)
       : widget.design.layer(_part);
@@ -104,7 +108,8 @@ class _MakeupControlsState extends State<MakeupControls> {
   void didUpdateWidget(MakeupControls oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.recipe != widget.recipe) _followSelection();
-    if (widget.recipe != oldWidget.recipe &&
+    if (oldWidget.plan == widget.plan &&
+        widget.recipe != oldWidget.recipe &&
         (widget.recipe?.id != null || widget.recipe?.preset != null)) {
       _muted.clear();
     }

@@ -13,10 +13,14 @@ class MakeupInspectPage extends StatefulWidget {
     required this.photo,
     required this.design,
     this.initialFocus = 0,
+    this.reference,
+    this.editingB = false,
   });
 
   final MakeupPhoto photo;
   final MakeupDesign design;
+  final MakeupDesign? reference;
+  final bool editingB;
 
   /// Whole photo, face, both eyes, screen-left eye, screen-right eye, lips.
   final int initialFocus;
@@ -44,6 +48,8 @@ class _MakeupInspectPageState extends State<MakeupInspectPage> {
               photo: widget.photo,
               design: widget.design,
               initialFocus: _focus,
+              reference: widget.reference,
+              editingB: widget.editingB,
               onFocus: (value) => _focus = value,
             );
           },
@@ -94,11 +100,15 @@ class _Inspection extends StatefulWidget {
     required this.design,
     required this.initialFocus,
     required this.onFocus,
+    required this.reference,
+    required this.editingB,
   });
 
   final Size size;
   final MakeupPhoto photo;
   final MakeupDesign design;
+  final MakeupDesign? reference;
+  final bool editingB;
   final int initialFocus;
   final ValueChanged<int> onFocus;
 
@@ -126,7 +136,18 @@ class _InspectionState extends State<_Inspection>
       });
   late Matrix4Tween _transition;
   late int _focus = widget.initialFocus;
-  bool _tools = true, _comparing = false;
+  bool _tools = true;
+  late bool _comparing = widget.reference != null;
+  String get _before => widget.reference == null
+      ? '原图'
+      : widget.editingB
+      ? '方案 A'
+      : '方案 B';
+  String get _after => widget.reference == null
+      ? '妆后'
+      : widget.editingB
+      ? '方案 B'
+      : '方案 A';
   int? _heldBy;
   bool _accessibleOriginal = false;
   double _fraction = .5;
@@ -345,18 +366,27 @@ class _InspectionState extends State<_Inspection>
                   animation: _camera,
                   builder: (_, child) =>
                       Transform(transform: _camera.value, child: child),
-                  child: Stack(
-                    children: [
-                      Positioned.fromRect(
-                        rect: _rect,
-                        child: RawImage(
-                          image: widget.photo.image,
-                          fit: BoxFit.fill,
-                          filterQuality: FilterQuality.medium,
+                  child: !holding && widget.reference != null
+                      ? CustomPaint(
+                          size: widget.size,
+                          painter: _Proof(
+                            widget.photo,
+                            widget.reference!,
+                            _rect,
+                          ),
+                        )
+                      : Stack(
+                          children: [
+                            Positioned.fromRect(
+                              rect: _rect,
+                              child: RawImage(
+                                image: widget.photo.image,
+                                fit: BoxFit.fill,
+                                filterQuality: FilterQuality.medium,
+                              ),
+                            ),
+                          ],
                         ),
-                      ),
-                    ],
-                  ),
                 ),
               ),
             ),
@@ -464,7 +494,7 @@ class _InspectionState extends State<_Inspection>
         ),
         const SizedBox(width: 7),
         Tooltip(
-          message: '拖动分隔线对比原图和妆后',
+          message: '拖动分隔线对比$_before和$_after',
           child: Semantics(
             label: '滑动对比',
             button: true,
@@ -604,7 +634,7 @@ class _InspectionState extends State<_Inspection>
                       vertical: 5,
                     ),
                     child: Text(
-                      left ? '原图' : '妆后',
+                      left ? _before : _after,
                       style: const TextStyle(color: Colors.white, fontSize: 12),
                     ),
                   ),
@@ -619,7 +649,7 @@ class _InspectionState extends State<_Inspection>
         width: 48,
         child: Semantics(
           slider: true,
-          label: '左边原图，右边妆后',
+          label: '左边$_before，右边$_after',
           value: _percent(_fraction),
           increasedValue: _percent(_fraction + .1),
           decreasedValue: _percent(_fraction - .1),

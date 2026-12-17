@@ -91,6 +91,12 @@ void main() {
       await tap(key('lash-guide-style-13'));
       expect(diagram().style, 13);
       expect(find.text('0 / 7'), findsOneWidget);
+      await tap(key('lash-guide-switch'));
+      await tap(key('lash-guide-style-3'));
+      expect(find.text('1 / 7'), findsOneWidget);
+      await tap(key('lash-guide-switch'));
+      await tap(key('lash-guide-style-13'));
+      expect(find.text('0 / 7'), findsOneWidget);
       expect(applied, isNull);
       await tap(key('lash-guide-apply'));
       expect(applied, 13);

@@ -4,12 +4,14 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:image_picker/image_picker.dart';
 
 import '../models/diy_models.dart';
 import '../models/diy_stickers.dart';
 import '../services/diy_library.dart';
 import '../widgets/diy_canvas.dart';
+import '../widgets/nail_exit_dialog.dart';
 
 enum _StudioTool { stickers, base, draw, layers }
 
@@ -38,6 +40,28 @@ class _DiyStudioPageState extends State<DiyStudioPage> {
 
   DiyLayer? get _layer =>
       _design.layers.where((l) => l.id == _selected).firstOrNull;
+
+  bool get _dirty {
+    final base = widget.initial?.design ?? const DiyNailDesign();
+    return _design.name.trim() != base.name ||
+        _design.baseColor != base.baseColor ||
+        !listEquals(_design.layers, base.layers);
+  }
+
+  Future<void> _leave() async {
+    if (_saving || _importing || !_dirty) return;
+    final result = await confirmNailExit(
+      context,
+      diy: true,
+      updating: widget.initial != null,
+    );
+    if (!mounted || result == null) return;
+    if (result == NailExit.discard) {
+      Navigator.of(context).pop();
+    } else {
+      await _save();
+    }
+  }
 
   void _remember() {
     _history.add(_design);
@@ -144,6 +168,7 @@ class _DiyStudioPageState extends State<DiyStudioPage> {
       final aspect = image.width / image.height;
       image.dispose();
       codec.dispose();
+      if (!mounted) return;
       final width = aspect >= 2 / 3 ? .95 : .95 * aspect * 1.5,
           height = aspect >= 2 / 3 ? .95 / (aspect * 1.5) : .95;
       _add(
@@ -163,13 +188,17 @@ class _DiyStudioPageState extends State<DiyStudioPage> {
     }
   }
 
-  Future<void> _save() async {
+  Future<void> _save({bool copy = false}) async {
     if (_saving || _importing) return;
     setState(() => _saving = true);
     try {
+      var name = _name.text.trim();
+      if (copy && name == widget.initial?.design.name) {
+        name = '${name.characters.take(27)} 副本';
+      }
       final result = await _library.save(
-        _design.copyWith(name: _name.text),
-        existingId: widget.initial?.id,
+        _design.copyWith(name: name),
+        existingId: copy ? null : widget.initial?.id,
       );
       await _library.discardDraft(_draft);
       if (mounted && ModalRoute.of(context)?.isCurrent == true) {
@@ -194,11 +223,14 @@ class _DiyStudioPageState extends State<DiyStudioPage> {
 
   @override
   Widget build(BuildContext context) => PopScope(
-    canPop: !_saving,
+    canPop: !_saving && !_importing && !_dirty,
+    onPopInvokedWithResult: (didPop, _) {
+      if (!didPop) _leave();
+    },
     child: Scaffold(
       backgroundColor: const Color(0xFFF8F3F0),
       appBar: AppBar(
-        title: const Text('DIY 美甲'),
+        title: const FittedBox(fit: BoxFit.scaleDown, child: Text('DIY 美甲')),
         actions: [
           IconButton(
             tooltip: '撤销设计',
@@ -251,13 +283,24 @@ class _DiyStudioPageState extends State<DiyStudioPage> {
           key: const ValueKey('diy-style-name'),
           controller: _name,
           maxLength: 30,
-          decoration: const InputDecoration(
+          decoration: InputDecoration(
+            suffixIcon: widget.initial == null
+                ? null
+                : TextButton.icon(
+                    key: const ValueKey('diy-save-copy'),
+                    onPressed: _saving || _importing
+                        ? null
+                        : () => _save(copy: true),
+                    icon: const Icon(Icons.copy_rounded, size: 15),
+                    label: const Text('另存新款', style: TextStyle(fontSize: 12)),
+                  ),
             hintText: '给款式起个名字',
             isDense: true,
             counterText: '',
             border: InputBorder.none,
           ),
-          onChanged: (value) => _design = _design.copyWith(name: value),
+          onChanged: (value) =>
+              setState(() => _design = _design.copyWith(name: value)),
         ),
       ),
       Expanded(
@@ -535,11 +578,13 @@ class _DiyStudioPageState extends State<DiyStudioPage> {
         ),
         const SizedBox(height: 10),
         _palette(_design.baseColor, (color) {
+          if (_design.baseColor == color) return;
           _remember();
           setState(() => _design = _design.copyWith(baseColor: color));
         }),
         TextButton.icon(
           onPressed: () => _hexColor(_design.baseColor, (color) {
+            if (_design.baseColor == color) return;
             _remember();
             setState(() => _design = _design.copyWith(baseColor: color));
           }),

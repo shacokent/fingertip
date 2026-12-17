@@ -126,6 +126,31 @@ class MakeupRecipe {
     throw const FormatException('妆容的配色信息无法读取。');
   }
 
+  // The per-photo workspace also retains inactive layers and strength bases.
+  // This codec is deliberately separate from the reusable recipe format.
+  static Map<String, Object> draftLayers(MakeupDesign design) => {
+    for (final part in MakeupPart.values)
+      part.name: _encodeLayer(design.layer(part)),
+    if (design.hasSplitLashes) 'lashRight': _encodeLayer(design.lash(true)),
+  };
+
+  static MakeupDesign readDraftLayers(Map<dynamic, dynamic> layers) {
+    var design = const MakeupDesign();
+    for (final part in MakeupPart.values) {
+      design = design.setLayer(
+        part,
+        _decodeLayer(layers[part.name], part, mayBeOff: true),
+      );
+    }
+    if (layers.containsKey('lashRight')) {
+      design = design.setLash(
+        true,
+        _decodeLayer(layers['lashRight'], MakeupPart.lashes, mayBeOff: true),
+      );
+    }
+    return design;
+  }
+
   static MakeupRecipe _decode(Object? raw) {
     if (raw case {'id': int id, 'name': String name, 'layers': Map layers}) {
       var design = const MakeupDesign();

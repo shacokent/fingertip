@@ -2,6 +2,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:offline_nail_demo/screens/lash_studio_page.dart';
+import 'package:offline_nail_demo/screens/makeup_inspect_page.dart';
 import 'package:offline_nail_demo/services/photo_makeup.dart';
 import 'package:offline_nail_demo/widgets/lash_stage.dart';
 import 'package:offline_nail_demo/widgets/makeup_catalog_picker.dart';
@@ -108,6 +109,8 @@ void main() {
       await _tap(t, 'lash-copy');
       expect(stage().design.lash(false).style, 1);
       expect(points(), moved);
+      expect(find.text('双眼款式相同'), findsOneWidget);
+      expect(find.byType(SnackBar), findsNothing);
       await _tap(t, 'lash-tab-align');
       await _tap(t, 'lash-curve');
       await _tap(t, 'nudge-向下');
@@ -155,6 +158,178 @@ void main() {
       expect(stage().design, same(original));
     },
   );
+
+  testWidgets('switch and drag in the pair without moving the reference eye', (
+    t,
+  ) async {
+    await _open(t);
+    LashStage stage() => t.widget<LashStage>(find.byType(LashStage));
+    final original = stage().design;
+    final magnified = Matrix4.identity()
+      ..scaleByDouble(1.4, 1.4, 1, 1)
+      ..translateByDouble(-25, -30, 0, 1);
+    stage().viewport.value = magnified;
+    await t.pumpAndSettle();
+    await _tap(t, 'lash-pair');
+    expect(stage().pair, isTrue);
+    expect(stage().viewport.value.isIdentity(), isTrue);
+    Offset eye(bool right) {
+      final canvas = _key('lash-canvas');
+      final frame =
+          (t.widget<CustomPaint>(canvas).painter! as LashEyePainter).frame;
+      final scene =
+          frame.topLeft +
+          Offset(frame.width * (right ? .645 : .305), frame.height * .405);
+      return t.getTopLeft(find.byType(LashStage)) +
+          MatrixUtils.transformPoint(stage().viewport.value, scene);
+    }
+
+    await t.timedDragFrom(
+      eye(true),
+      const Offset(-20, 15),
+      const Duration(milliseconds: 260),
+    );
+    await t.pumpAndSettle();
+    expect(stage().right, isFalse);
+    expect(stage().design, same(original));
+    expect(stage().viewport.value.isIdentity(), isFalse);
+
+    await t.tapAt(eye(true));
+    await t.pumpAndSettle();
+    expect(stage().right, isTrue);
+    expect(stage().viewport.value.isIdentity(), isFalse);
+    List<Offset> points() =>
+        makeupPoints(stage().photo, stage().design, MakeupPart.lashes);
+    final before = points();
+    await t.timedDragFrom(
+      eye(true),
+      const Offset(-18, -8),
+      const Duration(milliseconds: 260),
+    );
+    await t.pumpAndSettle();
+    expect(points().take(5), before.take(5));
+    expect(points()[7].dx, lessThan(before[7].dx));
+    await _tap(t, 'lash-inspect');
+    expect(
+      t.widget<MakeupInspectPage>(find.byType(MakeupInspectPage)).initialFocus,
+      2,
+    );
+    await _tap(t, 'inspect-close');
+    await _tap(t, 'lash-pair');
+    expect(stage().viewport.value.isIdentity(), isTrue);
+    await _tap(t, 'lash-left');
+    expect(stage().viewport.value, magnified);
+    await _tap(t, 'lash-undo');
+    expect(stage().right, isTrue);
+    expect(stage().design, same(original));
+  });
+
+  testWidgets(
+    'switching eyes, undo and redo restore the correct point and tool',
+    (t) async {
+      await _open(t);
+      LashStage stage() => t.widget<LashStage>(find.byType(LashStage));
+      final initial = stage().design;
+      await _tap(t, 'lash-curve');
+      stage().onSelect(4);
+      await t.pumpAndSettle();
+      await _tap(t, 'nudge-向上');
+      final edited = stage().design;
+      await _tap(t, 'lash-right');
+      expect(stage().selected, 2);
+      stage().onSelect(1);
+      await t.pumpAndSettle();
+      await _tap(t, 'lash-tab-shape');
+      await _tap(t, 'lash-undo');
+      expect(stage().design, same(initial));
+      expect(stage().right, isFalse);
+      expect(stage().selected, 4);
+      expect(stage().tool, LashTool.curve);
+      await _tap(t, 'lash-right');
+      expect(stage().selected, 1);
+      await _tap(t, 'lash-redo');
+      expect(stage().right, isFalse);
+      expect(stage().selected, 4);
+      expect(stage().design, same(edited));
+    },
+  );
+
+  testWidgets(
+    'diagram try-on previews one eye, can be cancelled and applied once',
+    (t) async {
+      await _open(t, size: const Size(320, 568), text: 1.35);
+      LashStage stage() => t.widget<LashStage>(find.byType(LashStage));
+      final original = stage().design;
+      await _tap(t, 'lash-guide');
+      await _tap(t, 'lash-guide-switch');
+      await _tap(t, 'lash-guide-style-2');
+      await t.tap(find.text('右眼图解'));
+      await t.pumpAndSettle();
+      expect(find.text('试戴到画面左眼'), findsOneWidget);
+      final painter =
+          t.widget<CustomPaint>(_key('lash-guide-preview-image')).painter!
+              as LashEyePainter;
+      expect(painter.design!.lash(false).style, 2);
+      expect(painter.design!.lash(true), original.lash(true));
+      await _tap(t, 'lash-guide-preview');
+      final detail = t.widget<MakeupInspectPage>(
+        find.byType(MakeupInspectPage),
+      );
+      expect(detail.design.lash(false).style, 2);
+      expect(detail.initialFocus, 2);
+      await _tap(t, 'inspect-close');
+      await t.binding.handlePopRoute();
+      await t.pumpAndSettle();
+      expect(stage().design, same(original));
+      await _tap(t, 'lash-guide');
+      await _tap(t, 'lash-guide-switch');
+      await _tap(t, 'lash-guide-style-2');
+      await _tap(t, 'lash-guide-apply');
+      expect(stage().design.lash(false).style, 2);
+      expect(stage().design.lash(true), original.lash(true));
+      await _tap(t, 'lash-undo');
+      expect(stage().design, same(original));
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets('back can resume or apply a correction to the photo', (t) async {
+    final photo = _fixture();
+    LashResult? result;
+    await t.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) => TextButton(
+            onPressed: () async {
+              result = await Navigator.push<LashResult>(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => LashStudioPage(photo: photo, design: _look),
+                ),
+              );
+            },
+            child: const Text('open'),
+          ),
+        ),
+      ),
+    );
+    await t.tap(find.text('open'));
+    await t.pumpAndSettle();
+    await _tap(t, 'nudge-向右');
+    final design = t.widget<LashStage>(find.byType(LashStage)).design;
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    await t.tap(find.text('继续编辑'));
+    await t.pumpAndSettle();
+    expect(result, isNull);
+    expect(t.widget<LashStage>(find.byType(LashStage)).design, same(design));
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    await _tap(t, 'lash-apply-exit');
+    expect(result?.design, same(design));
+    expect(result?.right, isFalse);
+    expect(find.byType(LashStage), findsNothing);
+  });
 
   testWidgets(
     'small and landscape studio keep tools reachable with larger text',

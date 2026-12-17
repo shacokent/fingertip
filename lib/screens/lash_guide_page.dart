@@ -12,9 +12,14 @@ class LashGuidePage extends StatefulWidget {
     this.initialStyle = 0,
     this.initialRight = false,
     this.allowApply = false,
+    this.previewBuilder,
   });
   final int initialStyle;
   final bool initialRight, allowApply;
+
+  /// Provided only when entered from the studio. Standalone teaching
+  /// remains independent of photos, camera access and the selected target.
+  final Widget Function(int style)? previewBuilder;
 
   @override
   State<LashGuidePage> createState() => _LashGuidePageState();
@@ -24,7 +29,8 @@ class _LashGuidePageState extends State<LashGuidePage> {
   late int _style = widget.initialStyle.clamp(0, LashMapSpec.styles.length - 1);
   late bool _right = widget.initialRight;
   LashFigure _figure = LashFigure.map;
-  final _checked = <int>{};
+  final _progress = <int, Set<int>>{};
+  Set<int> get _checked => _progress.putIfAbsent(_style, () => <int>{});
 
   LashMapSpec get _spec => LashMapSpec.forStyle(_style);
 
@@ -39,7 +45,6 @@ class _LashGuidePageState extends State<LashGuidePage> {
     if (!mounted || selected == null || selected == _style) return;
     setState(() {
       _style = selected;
-      _checked.clear();
     });
   }
 
@@ -130,7 +135,7 @@ class _LashGuidePageState extends State<LashGuidePage> {
               child: FilledButton(
                 key: const ValueKey('lash-guide-apply'),
                 onPressed: () => Navigator.pop(context, _style),
-                child: const Text('试戴这款'),
+                child: Text(widget.initialRight ? '试戴到画面右眼' : '试戴到画面左眼'),
               ),
             ),
       body: SafeArea(
@@ -144,6 +149,10 @@ class _LashGuidePageState extends State<LashGuidePage> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
+                  if (widget.previewBuilder case final preview?) ...[
+                    preview(_style),
+                    const SizedBox(height: 6),
+                  ],
                   LayoutBuilder(
                     builder: (context, box) {
                       final select = TextButton.icon(
@@ -164,7 +173,9 @@ class _LashGuidePageState extends State<LashGuidePage> {
                         ),
                       );
                       final eyes = _Options(
-                        labels: const ['画面左', '画面右'],
+                        labels: widget.previewBuilder == null
+                            ? const ['画面左', '画面右']
+                            : const ['左眼图解', '右眼图解'],
                         active: _right ? 1 : 0,
                         onSelect: (i) => setState(() => _right = i == 1),
                       );
@@ -374,7 +385,7 @@ class _LashGuidePageState extends State<LashGuidePage> {
                     ),
                   const SizedBox(height: 12),
                   Text(
-                    '离开图解或切换款式后，勾选记录会清空。',
+                    '勾选按款式分别保留，离开图解后清空。',
                     style: Theme.of(context).textTheme.bodySmall,
                   ),
                 ],

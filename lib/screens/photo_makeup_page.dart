@@ -1,9 +1,13 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../services/makeup_recipes.dart';
+import '../services/makeup_drafts.dart';
+import '../widgets/makeup_comparison.dart';
 import '../services/photo_makeup.dart';
 import '../services/local_works.dart';
 import '../widgets/makeup_catalog_picker.dart';
@@ -16,6 +20,8 @@ class PhotoMakeupPage extends StatefulWidget {
   const PhotoMakeupPage({
     super.key,
     this.initialPath,
+    this.draft,
+    this.drafts,
     this.initialDesign = const MakeupDesign(),
     this.initialLook,
     this.initialRecipe,
@@ -23,6 +29,8 @@ class PhotoMakeupPage extends StatefulWidget {
   });
 
   final String? initialPath;
+  final MakeupDraft? draft;
+  final MakeupDrafts? drafts;
   final MakeupDesign initialDesign;
   final MakeupLook? initialLook;
   final MakeupRecipe? initialRecipe;
@@ -32,15 +40,46 @@ class PhotoMakeupPage extends StatefulWidget {
   State<PhotoMakeupPage> createState() => _PhotoMakeupPageState();
 }
 
+class _Plan {
+  _Plan(this.design, this.recipe, {bool clean = true})
+    : saved = clean ? design : null;
+  MakeupDesign design;
+  MakeupRecipe? recipe;
+  MakeupDesign? saved;
+  final undo = <MakeupTake>[];
+  final redo = <MakeupTake>[];
+  MakeupTake get take => (design, recipe);
+  bool get changed =>
+      design != saved &&
+      (design.hasPigment ||
+          saved?.hasPigment == true ||
+          design.manualEdits.isNotEmpty);
+}
+
+enum _Leave { discard, draft }
+
 class _PhotoMakeupPageState extends State<PhotoMakeupPage>
-    with SingleTickerProviderStateMixin {
+    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   final _viewport = TransformationController();
   final _shareAnchor = GlobalKey();
   final _preview = GlobalKey();
-  final _undo = <(MakeupDesign, MakeupRecipe?)>[];
-  final _redo = <(MakeupDesign, MakeupRecipe?)>[];
+  _Plan _first = _Plan(const MakeupDesign(), null);
+  _Plan? _second;
+  bool _useB = false, _comparing = false, _storing = false, _leaving = false;
+  _Plan get _active => _useB ? _second! : _first;
+  _Plan? get _other => _useB ? _first : _second;
+  List<MakeupTake> get _undo => _active.undo;
+  List<MakeupTake> get _redo => _active.redo;
+  MakeupDesign get _design => _active.design;
+  set _design(MakeupDesign value) => _active.design = value;
+  MakeupRecipe? get _recipe => _active.recipe;
+  set _recipe(MakeupRecipe? value) => _active.recipe = value;
   MakeupPhoto? _photo;
-  MakeupDesign _design = const MakeupDesign();
+  MakeupDraft? _draft;
+  bool get _dirty => _first.changed || (_second?.changed ?? false);
+  int? _hold;
+  Timer? _dismiss;
+  String? _notice;
   MakeupPart _part = MakeupPart.foundation;
   Matrix4? _beforePoints, _beforeDetail;
   Matrix4Tween? _transition;
@@ -57,18 +96,19 @@ class _PhotoMakeupPageState extends State<PhotoMakeupPage>
         }
       });
   GlobalKey _controlsKey = GlobalKey();
-  MakeupRecipe? _recipe;
+
   int? _activePoint;
   (MakeupDesign, MakeupRecipe?)? _sliderStart;
   bool _busy = false, _saving = false, _original = false, _pointMode = false;
   String? _error;
 
   bool _lashOpened = false;
-  bool get _blocked => _busy || _saving;
+  bool get _blocked => _busy || _saving || _storing;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     final path = widget.initialPath;
     if (path != null) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -78,7 +118,19 @@ class _PhotoMakeupPageState extends State<PhotoMakeupPage>
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed && _original) {
+      setState(() {
+        _original = false;
+        _hold = null;
+      });
+    }
+  }
+
+  @override
   void dispose() {
+    _dismiss?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
     _photo?.dispose();
     _motion.dispose();
     _viewport.dispose();
@@ -86,7 +138,13 @@ class _PhotoMakeupPageState extends State<PhotoMakeupPage>
   }
 
   Future<void> _pick({String? initialPath}) async {
-    if (_blocked) return;
+    if (_blocked || _leaving) return;
+    if (initialPath == null &&
+        _dirty &&
+        !await _resolveEdits(replacing: true)) {
+      return;
+    }
+    if (!mounted || _blocked) return;
     setState(() {
       _busy = true;
       _error = null;
@@ -111,29 +169,47 @@ class _PhotoMakeupPageState extends State<PhotoMakeupPage>
       _beforeDetail = null;
       _viewport.value = Matrix4.identity();
       setState(() {
+        _notice = null;
         _photo = next;
-        _design = initialPath == null
+        _draft = initialPath == null ? null : widget.draft;
+        final session = _draft?.session;
+        final design = initialPath == null
             ? const MakeupDesign()
             : widget.initialDesign;
-        _undo.clear();
-        _redo.clear();
-        _recipe = initialPath == null
+        final recipe = initialPath == null
             ? null
             : widget.initialRecipe ??
                   (widget.initialLook != null
                       ? MakeupRecipe.builtIn(widget.initialLook!)
-                      : _design.hasPigment
-                      ? MakeupRecipe.mix(_design)
+                      : design.hasPigment
+                      ? MakeupRecipe.mix(design)
                       : null);
+        _first = session == null
+            ? _Plan(design, recipe, clean: !design.hasPigment)
+            : _Plan(session.first.$1, session.first.$2);
+        final b = session?.second;
+        _second = b == null ? null : _Plan(b.$1, b.$2);
+        _useB = session?.useSecond ?? false;
+        _comparing = false;
+        _hold = null;
         _sliderStart = null;
         _controlsKey = GlobalKey();
         _beforePoints = null;
-        _part = widget.initialLashRight == null
+        _part = initialPath == null || widget.initialLashRight == null
             ? MakeupPart.foundation
             : MakeupPart.lashes;
         _pointMode = false;
         _original = false;
       });
+      if (_draft?.session?.frame case final frame?) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || _photo != next) return;
+          final preview = _preview.currentContext?.size;
+          if (preview != null) {
+            _viewport.value = frame.restore(preview, next.aspect);
+          }
+        });
+      }
       if (initialPath != null &&
           !_lashOpened &&
           widget.initialLashRight != null) {
@@ -235,6 +311,125 @@ class _PhotoMakeupPageState extends State<PhotoMakeupPage>
     return result.right;
   }
 
+  void _switchPlan(bool useB) {
+    if (_blocked || _useB == useB || _sliderStart != null) return;
+    setState(() {
+      _finishPoints();
+      _second ??= _Plan(_first.design, _first.recipe, clean: !_first.changed);
+      _useB = useB;
+      _original = false;
+      _hold = null;
+    });
+  }
+
+  Future<bool> _store({bool confirmed = false}) async {
+    final photo = _photo;
+    if (photo == null || _blocked) return false;
+    if (_draft == null && !confirmed) {
+      final allow = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('保存试妆草稿？'),
+          content: const Text(
+            '为方便下次继续，会在本机保留这张照片的副本、试妆方案和微调记录。可在首页「继续试妆」里删除。只想保留配色时，请用「存妆容」。',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              key: const ValueKey('draft-consent'),
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('保存到本机'),
+            ),
+          ],
+        ),
+      );
+      if (allow != true || !mounted || _photo != photo || _blocked) {
+        return false;
+      }
+    }
+    setState(() => _storing = true);
+    try {
+      final session = MakeupSession(
+        _first.take,
+        second: _second?.take,
+        useSecond: _useB,
+        frame: DraftFrame.capture(
+          _viewport,
+          _preview.currentContext?.size ?? Size.zero,
+          photo.aspect,
+        ),
+      );
+      final saved = await (widget.drafts ?? MakeupDrafts.local).save(
+        session,
+        photo.image,
+        updating: _draft,
+      );
+      if (!mounted) return false;
+      _draft = saved;
+      _first.saved = session.first.$1;
+      _second?.saved = session.second?.$1;
+      if (!confirmed) _message('草稿已保存，可从首页「继续试妆」打开。');
+      return true;
+    } catch (_) {
+      if (mounted) _message('草稿未能保存。请检查存储空间，调整仍保留在这里。');
+      return false;
+    } finally {
+      if (mounted) setState(() => _storing = false);
+    }
+  }
+
+  Future<bool> _resolveEdits({bool replacing = false}) async {
+    if (_leaving || _blocked) return false;
+    _leaving = true;
+    try {
+      final names = [
+        if (_first.changed) 'A',
+        if (_second?.changed == true) 'B',
+      ].join('、');
+      final choice = await showDialog<_Leave>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: Text(replacing ? '换照片前保存吗？' : '离开前保存草稿？'),
+          content: Text(
+            '${_second == null ? '这次试妆' : '方案 $names'}还有调整未保存。'
+            '${_draft == null ? '存草稿会在本机保留照片副本、试妆方案和微调记录，方便继续编辑。' : '更新草稿会替换之前的调整，已导出的成片不受影响。'}',
+          ),
+          actions: [
+            TextButton(
+              key: const ValueKey('photo-discard'),
+              onPressed: () => Navigator.pop(context, _Leave.discard),
+              child: Text(replacing ? '直接换图' : '不保存离开'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('继续编辑'),
+            ),
+            FilledButton(
+              key: const ValueKey('photo-keep'),
+              onPressed: () => Navigator.pop(context, _Leave.draft),
+              child: Text(_draft == null ? '存草稿' : '更新草稿'),
+            ),
+          ],
+        ),
+      );
+      if (!mounted || choice == null) return false;
+      return choice == _Leave.discard || await _store(confirmed: true);
+    } finally {
+      _leaving = false;
+    }
+  }
+
+  Future<void> _back() async {
+    if (_saving || _storing || _leaving) return;
+    if (_dirty && !await _resolveEdits()) return;
+    if (mounted && ModalRoute.of(context)?.isCurrent == true) {
+      Navigator.pop(context);
+    }
+  }
+
   void _inspect() {
     final photo = _photo;
     if (photo == null || _blocked) return;
@@ -249,6 +444,8 @@ class _PhotoMakeupPageState extends State<PhotoMakeupPage>
           photo: photo,
           design: _design,
           initialFocus: focus,
+          reference: _comparing ? _other?.design : null,
+          editingB: _useB,
         ),
       ),
     );
@@ -257,13 +454,20 @@ class _PhotoMakeupPageState extends State<PhotoMakeupPage>
   Future<void> _save({bool share = false}) async {
     final photo = _photo;
     if (photo == null || _blocked) return;
-    setState(() => _saving = true);
+    setState(() {
+      _saving = true;
+      _notice = null;
+    });
     try {
-      final bytes = await encodeMakeupPhoto(photo, _design);
+      final rendered = _design;
+      final bytes = await encodeMakeupPhoto(photo, rendered);
       if (!mounted) return;
       await exportWork(
         WorkKind.makeup,
         bytes,
+        name: _second == null
+            ? _recipe?.label
+            : '方案 ${_useB ? "B" : "A"} · ${_recipe?.label ?? "原肤"}',
         share: !share
             ? null
             : (file) async {
@@ -282,7 +486,11 @@ class _PhotoMakeupPageState extends State<PhotoMakeupPage>
                 );
               },
       );
-      if (mounted && !share) _message('已保存到首页的「我的作品」。');
+      if (mounted && !share) {
+        _active.saved = rendered;
+        if (_other?.design == rendered) _other?.saved = rendered;
+        _message('已保存到首页的「我的作品」。');
+      }
     } catch (_) {
       if (mounted) _message(share ? '暂时无法分享，请重试。' : '暂时无法保存，请重试。');
     } finally {
@@ -290,40 +498,74 @@ class _PhotoMakeupPageState extends State<PhotoMakeupPage>
     }
   }
 
-  void _message(String message) => ScaffoldMessenger.of(
-    context,
-  ).showSnackBar(SnackBar(content: Text(message)));
+  // Keep feedback on this photo, above the controls. It must never intercept
+  // a tap or cover the next screen when the user immediately goes back.
+  void _message(String message) {
+    _dismiss?.cancel();
+    setState(() => _notice = message);
+    _dismiss = Timer(const Duration(milliseconds: 2600), () {
+      if (mounted) setState(() => _notice = null);
+    });
+  }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    resizeToAvoidBottomInset: false,
-    appBar: AppBar(
-      leadingWidth: 44,
-      titleSpacing: 4,
-      title: const FittedBox(fit: BoxFit.scaleDown, child: Text('照片试妆')),
-      actions: [
-        if (_photo != null) ...[
-          IconButton(
-            tooltip: '撤销',
-            onPressed: _blocked || _undo.isEmpty ? null : () => _history(true),
-            icon: const Icon(Icons.undo_rounded),
-          ),
-          IconButton(
-            tooltip: '重做',
-            onPressed: _blocked || _redo.isEmpty ? null : () => _history(false),
-            icon: const Icon(Icons.redo_rounded),
-          ),
-          IconButton(
-            tooltip: '更换照片',
-            onPressed: _blocked ? null : _pick,
-            icon: const Icon(Icons.add_photo_alternate_outlined),
-          ),
+  Widget build(BuildContext context) => PopScope(
+    canPop: !_dirty && !_saving && !_storing,
+    onPopInvokedWithResult: (didPop, _) {
+      if (!didPop) _back();
+    },
+    child: Scaffold(
+      resizeToAvoidBottomInset: false,
+      appBar: AppBar(
+        leadingWidth: 44,
+        titleSpacing: 4,
+        title: const FittedBox(fit: BoxFit.scaleDown, child: Text('照片试妆')),
+        actions: [
+          if (_photo != null) ...[
+            IconButton(
+              tooltip: '撤销',
+              onPressed: _blocked || _undo.isEmpty
+                  ? null
+                  : () => _history(true),
+              icon: const Icon(Icons.undo_rounded),
+            ),
+            IconButton(
+              tooltip: '重做',
+              onPressed: _blocked || _redo.isEmpty
+                  ? null
+                  : () => _history(false),
+              icon: const Icon(Icons.redo_rounded),
+            ),
+            TextButton(
+              key: const ValueKey('photo-draft'),
+              onPressed: _blocked ? null : _store,
+              style: TextButton.styleFrom(
+                padding: const EdgeInsets.symmetric(horizontal: 6),
+              ),
+              child: Text(
+                _storing
+                    ? '保存中'
+                    : _draft == null
+                    ? '存草稿'
+                    : '更新草稿',
+                textScaler: MediaQuery.textScalerOf(
+                  context,
+                ).clamp(maxScaleFactor: 1.3),
+                style: const TextStyle(fontSize: 13),
+              ),
+            ),
+            IconButton(
+              tooltip: '更换照片',
+              onPressed: _blocked ? null : _pick,
+              icon: const Icon(Icons.add_photo_alternate_outlined),
+            ),
+          ],
         ],
-      ],
-    ),
-    body: SafeArea(
-      top: false,
-      child: _photo == null ? _empty() : _editor(_photo!),
+      ),
+      body: SafeArea(
+        top: false,
+        child: _photo == null ? _empty() : _editor(_photo!),
+      ),
     ),
   );
 
@@ -386,7 +628,10 @@ class _PhotoMakeupPageState extends State<PhotoMakeupPage>
         recipe: _recipe,
         photo: photo,
         onChanged: _apply,
-        initialLashRight: widget.initialLashRight,
+        initialLashRight: _part == MakeupPart.lashes
+            ? widget.initialLashRight
+            : null,
+        plan: _active,
         onLashStudio: _openLash,
         onPartChanged: _selectPart,
         onStrengthStart: () => _sliderStart = (_design, _recipe),
@@ -396,6 +641,7 @@ class _PhotoMakeupPageState extends State<PhotoMakeupPage>
           if (_pointMode) {
             _finishPoints();
           } else {
+            _comparing = false;
             _pointMode = true;
             _beforePoints = _viewport.value.clone();
             _zoom();
@@ -566,6 +812,41 @@ class _PhotoMakeupPageState extends State<PhotoMakeupPage>
                     ),
                   ),
                 ),
+                if (_comparing && _other != null && !editing)
+                  Offstage(
+                    offstage: _original,
+                    child: MakeupComparison(
+                      view: _viewport,
+                      editingB: _useB,
+                      reference: CustomPaint(
+                        painter: _MakeupPreviewPainter(
+                          photo,
+                          _other!.design,
+                          rect,
+                        ),
+                      ),
+                      close: () => setState(() => _comparing = false),
+                    ),
+                  ),
+                if (!editing &&
+                    !_original &&
+                    !_comparing &&
+                    size.height >= 122 &&
+                    (_design.hasPigment || _second != null))
+                  Positioned(
+                    top: 6,
+                    left: 8,
+                    right: 8,
+                    child: IgnorePointer(
+                      ignoring: _blocked,
+                      child: MakeupPlansBar(
+                        hasB: _second != null,
+                        editingB: _useB,
+                        onSwitch: _switchPlan,
+                        onCompare: () => setState(() => _comparing = true),
+                      ),
+                    ),
+                  ),
                 if (points.isNotEmpty)
                   IgnorePointer(
                     child: AnimatedBuilder(
@@ -597,7 +878,41 @@ class _PhotoMakeupPageState extends State<PhotoMakeupPage>
                       ),
                     ),
                   ),
+                if (_notice case final notice?)
+                  Positioned(
+                    left: 12,
+                    right: 12,
+                    bottom: 62,
+                    child: IgnorePointer(
+                      child: Semantics(
+                        liveRegion: true,
+                        child: Center(
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(16),
+                              color: const Color(0xe9322229),
+                            ),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 16,
+                                vertical: 10,
+                              ),
+                              child: Text(
+                                notice,
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 13,
+                                ),
+                                textAlign: TextAlign.center,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
                 Positioned(
+                  key: const ValueKey('photo-overlay-actions'),
                   left: 6,
                   right: 6,
                   bottom: 6,
@@ -642,20 +957,54 @@ class _PhotoMakeupPageState extends State<PhotoMakeupPage>
                       const SizedBox(width: 4),
                       Flexible(
                         flex: 5,
-                        child: FilledButton.tonalIcon(
-                          style: FilledButton.styleFrom(
-                            padding: const EdgeInsets.symmetric(horizontal: 10),
-                          ),
-                          onPressed: () =>
-                              setState(() => _original = !_original),
-                          icon: Icon(
-                            _original
-                                ? Icons.auto_awesome
-                                : Icons.compare_outlined,
-                          ),
-                          label: FittedBox(
-                            fit: BoxFit.scaleDown,
-                            child: Text(_original ? '查看妆效' : '对比原图'),
+                        child: Semantics(
+                          label: _original ? '恢复试妆效果' : '显示原图',
+                          button: true,
+                          excludeSemantics: true,
+                          onTap: () => setState(() => _original = !_original),
+                          child: Listener(
+                            key: const ValueKey('photo-hold'),
+                            behavior: HitTestBehavior.opaque,
+                            onPointerDown: (event) {
+                              if (_hold != null || _blocked) return;
+                              setState(() {
+                                _hold = event.pointer;
+                                _original = true;
+                              });
+                            },
+                            onPointerCancel: (e) => _release(e.pointer),
+                            onPointerUp: (e) => _release(e.pointer),
+                            child: Container(
+                              height: 46,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                              ),
+                              decoration: const ShapeDecoration(
+                                color: Color(0xfff7e3e6),
+                                shape: StadiumBorder(),
+                              ),
+                              child: FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    const Icon(
+                                      Icons.compare_outlined,
+                                      size: 19,
+                                      color: Color(0xff753047),
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Text(
+                                      _original ? '松开恢复' : '按住原图',
+                                      style: const TextStyle(
+                                        fontWeight: FontWeight.w600,
+                                        color: Color(0xff753047),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
                           ),
                         ),
                       ),
@@ -669,6 +1018,15 @@ class _PhotoMakeupPageState extends State<PhotoMakeupPage>
       ),
     ),
   );
+
+  void _release(int pointer) {
+    if (_hold == pointer) {
+      setState(() {
+        _original = false;
+        _hold = null;
+      });
+    }
+  }
 
   // Frame a detail once when the working area changes. Browsing colours,
   // swapping eyes and undoing an edit must not reset a hand-set close-up.

@@ -21,6 +21,40 @@ void main() {
     }
   });
 
+  testWidgets(
+    'live makeup undo groups strength changes and clears redo on a new look',
+    (t) async {
+      t.view.physicalSize = const Size(320, 640);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.resetPhysicalSize);
+      addTearDown(t.view.resetDevicePixelRatio);
+      await t.pumpWidget(const MaterialApp(home: LiveMakeupPage()));
+      Future<void> tap(Finder f) async {
+        await t.tap(f);
+        await t.pumpAndSettle();
+      }
+
+      final undo = find.byKey(const ValueKey('live-undo'));
+      final redo = find.byKey(const ValueKey('live-redo'));
+      await tap(find.text('清透日常'));
+      Slider slider() =>
+          t.widget<Slider>(find.byKey(const ValueKey('makeup-look-strength')));
+      slider().onChangeStart!(1);
+      slider().onChanged!(.65);
+      slider().onChanged!(.32);
+      slider().onChangeEnd!(.32);
+      await t.pumpAndSettle();
+      await tap(undo);
+      expect(slider().value, 1);
+      await tap(redo);
+      expect(slider().value, closeTo(.32, .001));
+      await tap(undo);
+      await tap(find.text('燕麦裸妆'));
+      expect(t.widget<IconButton>(redo).onPressed, isNull);
+      expect(t.takeException(), isNull);
+    },
+  );
+
   testWidgets('a lip shade is reachable directly by family', (tester) async {
     tester.view.physicalSize = const Size(320, 640);
     tester.view.devicePixelRatio = 1;

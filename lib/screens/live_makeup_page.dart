@@ -50,6 +50,9 @@ class _LiveMakeupPageState extends State<LiveMakeupPage>
   Completer<void>? _abortStart;
   MakeupDesign _design = const MakeupDesign();
   MakeupRecipe? _look;
+  final _undo = <(MakeupDesign, MakeupRecipe?)>[];
+  final _redo = <(MakeupDesign, MakeupRecipe?)>[];
+  (MakeupDesign, MakeupRecipe?)? _sliderStart;
   int _session = 0, _lastTimestamp = -1;
   bool _front = true, _mirrored = false, _viewReady = false;
   bool _opening = false, _ready = false, _foreground = true;
@@ -453,6 +456,24 @@ class _LiveMakeupPageState extends State<LiveMakeupPage>
     super.dispose();
   }
 
+  void _remember((MakeupDesign, MakeupRecipe?) before) {
+    _undo.add(before);
+    if (_undo.length > 32) _undo.removeAt(0);
+    _redo.clear();
+  }
+
+  void _history(bool back) {
+    final from = back ? _undo : _redo;
+    if (_busy || _closing || _sliderStart != null || from.isEmpty) return;
+    setState(() {
+      (back ? _redo : _undo).add((_design, _look));
+      final restored = from.removeLast();
+      _design = restored.$1;
+      _look = restored.$2;
+      _compare = false;
+    });
+  }
+
   @override
   Widget build(BuildContext context) => PopScope<void>(
     canPop: _allowPop,
@@ -462,8 +483,19 @@ class _LiveMakeupPageState extends State<LiveMakeupPage>
     child: Scaffold(
       resizeToAvoidBottomInset: false,
       appBar: AppBar(
-        title: const Text('实时试妆'),
+        leadingWidth: 44,
+        titleSpacing: 4,
+        title: const FittedBox(fit: BoxFit.scaleDown, child: Text('实时试妆')),
         actions: [
+          for (final back in [true, false])
+            IconButton(
+              key: ValueKey(back ? 'live-undo' : 'live-redo'),
+              tooltip: back ? '撤销' : '重做',
+              onPressed: _busy || _closing || (back ? _undo : _redo).isEmpty
+                  ? null
+                  : () => _history(back),
+              icon: Icon(back ? Icons.undo_rounded : Icons.redo_rounded),
+            ),
           if (_supported) ...[
             IconButton(
               tooltip: '左右翻转取景',
@@ -501,7 +533,18 @@ class _LiveMakeupPageState extends State<LiveMakeupPage>
                     }
                     return null;
                   },
+                  onStrengthStart: () => _sliderStart = (_design, _look),
+                  onStrengthEnd: () {
+                    final before = _sliderStart;
+                    _sliderStart = null;
+                    if (before != null && before.$1 != _design) {
+                      setState(() => _remember(before));
+                    }
+                  },
                   onChanged: (design, recipe) => setState(() {
+                    if (_sliderStart == null && design != _design) {
+                      _remember((_design, _look));
+                    }
                     _design = design;
                     _look = recipe;
                     _compare = false;

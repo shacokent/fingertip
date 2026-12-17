@@ -15,6 +15,7 @@ import '../services/nail_mask_edit.dart';
 import '../services/nail_renderer.dart';
 import '../widgets/inline_style_browser.dart';
 import '../widgets/nail_plan_rail.dart';
+import '../widgets/nail_exit_dialog.dart';
 import '../widgets/nail_comparison.dart';
 import '../widgets/photo_viewport.dart';
 import 'diy_studio_page.dart';
@@ -54,6 +55,19 @@ class _TryOnLook {
   final double lightDirection;
   final NailStyle currentStyle;
 
+  // Switching scope changes currentStyle, but it doesn't change the photo.
+  bool sameFinish(_TryOnLook other, List<NailRegion> nails) =>
+      gloss == other.gloss &&
+      lightDirection == other.lightDirection &&
+      nails.where((n) => n.enabled).every((n) {
+        final a = styles[n.id] ?? currentStyle;
+        final b = other.styles[n.id] ?? other.currentStyle;
+        return a.id == b.id &&
+            a.texturePath == b.texturePath &&
+            (coatAmounts[n.id] ?? handCoatAmount) ==
+                (other.coatAmounts[n.id] ?? other.handCoatAmount);
+      });
+
   _TryOnLook replaceStyle(String id, NailStyle replacement) => _TryOnLook(
     styles: {
       for (final entry in styles.entries)
@@ -68,6 +82,8 @@ class _TryOnLook {
 }
 
 typedef _TryOnPlan = ({String name, _TryOnLook look});
+
+enum _ExportChoice { current, pending, share }
 
 enum _EditorTool { styles, sets, finish, edges }
 
@@ -97,6 +113,8 @@ class _EditorPageState extends State<EditorPage> {
   int? _compareWith;
   bool get _comparing => _compareWith != null;
   late Map<int, _TryOnPlan> _plans;
+  final _saved = <int, (List<NailRegion>, _TryOnLook)>{};
+  late final _TryOnLook _initialLook;
   int _activePlanId = 1, _nextPlanId = 2;
   Set<int> _confirmedEdges = {};
   late final DiyLibrary _library;
@@ -161,7 +179,8 @@ class _EditorPageState extends State<EditorPage> {
     _library = widget.library ?? DiyLibrary();
     _nails = List.of(widget.analysis.nails);
     _styles = {for (final nail in _nails) nail.id: _currentStyle};
-    _plans = {1: (name: '方案 1', look: _captureLook())};
+    _initialLook = _captureLook();
+    _plans = {1: (name: '方案 1', look: _initialLook)};
     _load();
     unawaited(_loadDiyLibrary());
   }
@@ -185,6 +204,42 @@ class _EditorPageState extends State<EditorPage> {
     } catch (e) {
       renderer?.dispose();
       if (mounted) setState(() => _loadError = '试戴画面暂时无法加载，请返回后重试。');
+    }
+  }
+
+  // Track rendered output rather than the history depth. Undo can return to
+  // an already saved look, while a shared edge edit affects every plan.
+  List<int> get _pending {
+    if (_renderer == null || !_nails.any((n) => n.enabled)) return [];
+    return _capturePlans().entries
+        .where((entry) {
+          final saved = _saved[entry.key];
+          if (saved == null) {
+            return _plans.length > 1 ||
+                !_sameGeometry(widget.analysis.nails) ||
+                !entry.value.look.sameFinish(_initialLook, _nails);
+          }
+          return !_sameGeometry(saved.$1) ||
+              !entry.value.look.sameFinish(saved.$2, _nails);
+        })
+        .map((entry) => entry.key)
+        .toList();
+  }
+
+  Future<void> _leave() async {
+    if (_saveBlocked) return;
+    final pending = _pending;
+    if (pending.isEmpty) return;
+    final result = await confirmNailExit(
+      context,
+      diy: false,
+      pending: pending.length,
+    );
+    if (!mounted || result == null || _saveBlocked) return;
+    if (result == NailExit.discard) {
+      Navigator.of(context).pop();
+    } else {
+      await _save(_ExportChoice.pending, leave: true);
     }
   }
 
@@ -400,8 +455,9 @@ class _EditorPageState extends State<EditorPage> {
       other.length == _nails.length &&
       other.indexed.every((e) => identical(_nails[e.$1], e.$2));
 
-  Future<ui.Image> _renderReference(int id) {
-    final look = _plans[id]!.look;
+  Future<ui.Image> _renderReference(int id) => _renderLook(_plans[id]!.look);
+
+  Future<ui.Image> _renderLook(_TryOnLook look) {
     // A shared, newly added nail might not have an explicit style in this plan yet.
     return _renderer!.export(
       _nails,
@@ -460,6 +516,17 @@ class _EditorPageState extends State<EditorPage> {
       return;
     }
     final generation = ++_styleGeneration;
+    if (_nails.where((n) => _all || n.id == _selected).every((n) {
+      final applied = _styles[n.id];
+      return applied?.id == style.id &&
+          applied?.texturePath == style.texturePath;
+    })) {
+      setState(() {
+        _currentStyle = style;
+        _styleLoading = false;
+      });
+      return;
+    }
     final all = _all, selected = _selected;
     setState(() => _styleLoading = true);
     try {
@@ -522,7 +589,7 @@ class _EditorPageState extends State<EditorPage> {
       if (!mounted) return;
       await _renderer?.prepareStyle(saved.style);
       if (!mounted || generation != _styleGeneration || _editingLocked) return;
-      if (initial != null) {
+      if (initial != null && saved.id == initial.id) {
         setState(() {
           _replacePlanStyle(saved.id, saved.style);
           // Old image revisions can be removed by library maintenance.
@@ -784,49 +851,72 @@ class _EditorPageState extends State<EditorPage> {
     }
   }
 
-  Future<void> _save({bool share = false}) async {
-    final renderer = _renderer;
-    if (renderer == null || _saveBlocked) return;
+  Future<void> _shareFile(XFile file) async {
+    final box = context.findRenderObject() as RenderBox?;
+    await SharePlus.instance.share(
+      ShareParams(
+        files: [file],
+        sharePositionOrigin: box == null
+            ? null
+            : box.localToGlobal(Offset.zero) & box.size,
+      ),
+    );
+  }
+
+  Future<void> _save(_ExportChoice choice, {bool leave = false}) async {
+    if (_saveBlocked) return;
     if (!_nails.any((n) => n.enabled)) {
       _message('请先识别或添加一片甲面');
       return;
     }
+    final plans = _capturePlans();
+    final share = choice == _ExportChoice.share;
+    final ids = choice == _ExportChoice.pending ? _pending : [_activePlanId];
+    if (ids.isEmpty) return;
+    var done = 0;
     setState(() => _saving = true);
-    ui.Image? output;
     try {
-      output = await renderer.export(
-        _nails,
-        _styles,
-        _gloss,
-        coatAmounts: _coatAmounts,
-        lightDirection: _lightDirection,
-      );
-      final data = await output.toByteData(format: ui.ImageByteFormat.png);
-      if (data == null) throw StateError('图片编码失败');
-      if (!mounted) return;
-      await exportWork(
-        WorkKind.nails,
-        data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
-        share: !share
-            ? null
-            : (file) async {
-                if (!mounted) return;
-                final box = context.findRenderObject() as RenderBox?;
-                await SharePlus.instance.share(
-                  ShareParams(
-                    files: [XFile(file.path, mimeType: 'image/png')],
-                    sharePositionOrigin: box == null
-                        ? null
-                        : box.localToGlobal(Offset.zero) & box.size,
-                  ),
-                );
-              },
-      );
-      if (mounted && !share) _message('已保存到首页的「我的作品」');
+      // Render serially to bound memory, and record each successful write so
+      // a retry after a full disk never duplicates the earlier photographs.
+      for (final id in ids) {
+        final look = plans[id]!.look;
+        final output = await _renderLook(look);
+        try {
+          final data = await output.toByteData(format: ui.ImageByteFormat.png);
+          if (data == null) throw StateError('图片编码失败');
+          if (!mounted) return;
+          await exportWork(
+            WorkKind.nails,
+            data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
+            name: share || plans[id]!.name == '方案 $id' ? null : plans[id]!.name,
+            share: share
+                ? (file) => _shareFile(XFile(file.path, mimeType: 'image/png'))
+                : null,
+          );
+        } finally {
+          output.dispose();
+        }
+        if (!mounted) return;
+        if (!share) _saved[id] = (_nails, look);
+        done++;
+      }
+      if (!share) {
+        _message(done == 1 ? '已保存到首页的「我的作品」' : '已保存 $done 张效果图到「我的作品」');
+      }
+      if (leave && ModalRoute.of(context)?.isCurrent == true) {
+        Navigator.of(context).pop();
+      }
     } catch (_) {
-      if (mounted) _message('保存或分享失败，请重试。');
+      if (mounted) {
+        _message(
+          share
+              ? '分享失败，请重试。'
+              : done == 0
+              ? '保存失败，请检查可用空间后重试。'
+              : '已保存 $done 张，还有 ${ids.length - done} 张未保存。',
+        );
+      }
     } finally {
-      output?.dispose();
       if (mounted) setState(() => _saving = false);
     }
   }
@@ -864,6 +954,17 @@ class _EditorPageState extends State<EditorPage> {
   Widget build(BuildContext context) {
     final renderer = _renderer;
     final count = _nails.where((n) => n.enabled).length;
+    final pending = _pending;
+    return PopScope(
+      canPop: pending.isEmpty && !_saving,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _leave();
+      },
+      child: _editor(count, renderer, pending),
+    );
+  }
+
+  Widget _editor(int count, NailRenderer? renderer, List<int> pending) {
     return Scaffold(
       appBar: AppBar(
         titleSpacing: 0,
@@ -903,18 +1004,26 @@ class _EditorPageState extends State<EditorPage> {
                 ),
               ),
             ),
-          PopupMenuButton<bool>(
+          PopupMenuButton<_ExportChoice>(
             tooltip: '保存或导出',
             enabled: !_saveBlocked,
             icon: const Icon(Icons.ios_share_rounded),
-            onSelected: (share) => _save(share: share),
+            onSelected: _save,
             itemBuilder: (_) => [
               PopupMenuItem(
-                value: false,
+                value: _ExportChoice.current,
                 child: Text(_comparing ? '保存右侧方案' : '保存到本机'),
               ),
+              if (_plans.length > 1 &&
+                  pending.isNotEmpty &&
+                  (pending.length > 1 || pending.first != _activePlanId))
+                PopupMenuItem(
+                  key: const ValueKey('nail-save-pending'),
+                  value: _ExportChoice.pending,
+                  child: Text('保存未存方案（${pending.length} 张）'),
+                ),
               PopupMenuItem(
-                value: true,
+                value: _ExportChoice.share,
                 child: Text(_comparing ? '导出右侧方案' : '导出'),
               ),
             ],
@@ -1042,6 +1151,15 @@ class _EditorPageState extends State<EditorPage> {
                         },
                       ),
                     ),
+                  if (_saving)
+                    const Positioned.fill(
+                      child: ColoredBox(
+                        color: Color(0x55000000),
+                        child: Center(
+                          child: CircularProgressIndicator(color: Colors.white),
+                        ),
+                      ),
+                    ),
                   if (_original)
                     Positioned(top: 12, left: 12, child: _tag('原始照片')),
                   if (!_comparing)
@@ -1146,6 +1264,12 @@ class _EditorPageState extends State<EditorPage> {
     );
   }
 
+  // Scaffold consumes the IME insets below its body. Read them here to keep
+  // the preview and search field visible while typing, even on small phones.
+  bool get _typing =>
+      _tool == _EditorTool.styles &&
+      MediaQuery.viewInsetsOf(context).bottom > 0;
+
   Widget _fitEditor({
     required Widget photo,
     required Widget plans,
@@ -1159,7 +1283,11 @@ class _EditorPageState extends State<EditorPage> {
         child: tools,
       );
       final tabs = _toolBar();
-      if (constraints.maxHeight < 450 &&
+      final typing = _typing;
+      final landscape =
+          MediaQuery.orientationOf(context) == Orientation.landscape;
+      if ((!typing || landscape) &&
+          constraints.maxHeight < 450 &&
           constraints.maxWidth > constraints.maxHeight * 1.4) {
         return Row(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1169,8 +1297,8 @@ class _EditorPageState extends State<EditorPage> {
               flex: 5,
               child: Column(
                 children: [
-                  plans,
-                  tabs,
+                  if (!typing) plans,
+                  if (!typing) tabs,
                   Expanded(child: scroll),
                 ],
               ),
@@ -1181,10 +1309,12 @@ class _EditorPageState extends State<EditorPage> {
       return Column(
         children: [
           Expanded(child: photo),
-          plans,
-          tabs,
+          if (!typing) plans,
+          if (!typing) tabs,
           SizedBox(
-            height: math.min(208, constraints.maxHeight * .36),
+            height: typing
+                ? math.min(150, constraints.maxHeight * .64)
+                : math.min(208, constraints.maxHeight * .36),
             child: scroll,
           ),
         ],
@@ -1389,6 +1519,7 @@ class _EditorPageState extends State<EditorPage> {
     children: [
       if (_styleLoading) const LinearProgressIndicator(minHeight: 2),
       InlineStyleBrowser(
+        keyboardOpen: _typing,
         scope: _scopeControls(),
         selectedStyle: _currentStyle,
         customStyles: _customStyles,

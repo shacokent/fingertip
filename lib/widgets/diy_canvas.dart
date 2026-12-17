@@ -39,6 +39,7 @@ class _DiyCanvasState extends State<DiyCanvas> {
   final _loading = <String>{};
   DiyLayer? _gestureLayer;
   Offset? _gesturePoint;
+  bool _moved = false;
   final _stroke = <Offset>[];
   Size _size = Size.zero;
 
@@ -118,7 +119,7 @@ class _DiyCanvasState extends State<DiyCanvas> {
     widget.onSelect(_gestureLayer?.id);
     if (_gestureLayer == null) return;
     _gesturePoint = details.localFocalPoint;
-    widget.onGestureStart();
+    _moved = false;
   }
 
   void _update(ScaleUpdateDetails details) {
@@ -129,18 +130,28 @@ class _DiyCanvasState extends State<DiyCanvas> {
     final layer = _gestureLayer, origin = _gesturePoint;
     if (layer == null || origin == null) return;
     final delta = details.localFocalPoint - origin;
-    widget.onLayerChanged(
-      layer.copyWith(
-        x: layer.locked
-            ? layer.x
-            : (layer.x + delta.dx / _size.width).clamp(-1, 2),
-        y: layer.locked
-            ? layer.y
-            : (layer.y + delta.dy / _size.height).clamp(-1, 2),
-        scale: (layer.scale * details.scale).clamp(.1, 5),
-        rotation: layer.rotation + details.rotation,
-      ),
+    final next = layer.copyWith(
+      x: layer.locked
+          ? layer.x
+          : (layer.x + delta.dx / _size.width).clamp(-1, 2),
+      y: layer.locked
+          ? layer.y
+          : (layer.y + delta.dy / _size.height).clamp(-1, 2),
+      scale: (layer.scale * details.scale).clamp(.1, 5),
+      rotation: layer.rotation + details.rotation,
     );
+    // A locked single-finger drag should not erase redo or count as an edit.
+    if (!_moved) {
+      if (next.x == layer.x &&
+          next.y == layer.y &&
+          next.scale == layer.scale &&
+          next.rotation == layer.rotation) {
+        return;
+      }
+      _moved = true;
+      widget.onGestureStart();
+    }
+    widget.onLayerChanged(next);
   }
 
   void _end(ScaleEndDetails details) {

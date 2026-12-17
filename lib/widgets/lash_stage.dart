@@ -12,17 +12,15 @@ Rect eyeFrame(
   bool right, {
   double coverage = .67,
 }) {
-  final a = photo.region('eyeA'), b = photo.region('eyeB');
+  final eyes = _eyeBoxes(photo);
   final src = Size(photo.image.width.toDouble(), photo.image.height.toDouble());
-  if (a.isEmpty || b.isEmpty || bounds.isEmpty) {
+  if (eyes == null || bounds.isEmpty) {
     return Alignment.center.inscribe(
       applyBoxFit(BoxFit.contain, src, bounds).destination,
       Offset.zero & bounds,
     );
   }
-  Rect box(List<Offset> p) => (Path()..addPolygon(p, false)).getBounds();
-  final ba = box(a), bb = box(b);
-  final center = (ba.center.dx > bb.center.dx) == right ? ba : bb;
+  final center = right ? eyes.$2 : eyes.$1;
   final eyeWidth = math.max(center.width, photo.faceWidth * .10);
   final w =
       math.min(bounds.width * coverage, bounds.height * 1.13) /
@@ -34,6 +32,54 @@ Rect eyeFrame(
     w,
     h,
   );
+}
+
+/// Fit both *detected* eyes into one continuous detail strip. Every edit
+/// reuses the same geometry so lengths can be judged against the other eye.
+Rect lashPairFrame(MakeupPhoto photo, Size size) {
+  final eyes = _eyeBoxes(photo);
+  if (eyes == null || size.isEmpty) return eyeFrame(photo, size, false);
+  final pair = eyes.$1.expandToInclude(eyes.$2);
+  final w = math.min(
+    size.width * .84 / math.max(.01, pair.width),
+    size.height * .61 * photo.aspect / math.max(.01, pair.height),
+  );
+  final h = w / photo.aspect;
+  return Rect.fromLTWH(
+    size.width / 2 - pair.center.dx * w,
+    size.height * .51 - pair.center.dy * h,
+    w,
+    h,
+  );
+}
+
+(Rect, Rect)? _eyeBoxes(MakeupPhoto photo) {
+  final a = photo.region('eyeA'), b = photo.region('eyeB');
+  if (a.isEmpty || b.isEmpty) return null;
+  Rect box(List<Offset> p) => (Path()..addPolygon(p, false)).getBounds();
+  final ba = box(a), bb = box(b);
+  return ba.center.dx <= bb.center.dx ? (ba, bb) : (bb, ba);
+}
+
+/// The hit area is in untransformed scene coordinates. A tap on skin
+/// outside either eye has no effect, even after zooming or rotating.
+bool? _eyeAt((Rect, Rect)? boxes, Rect frame, Offset point) {
+  if (boxes == null) return null;
+  double score(Rect eye) {
+    final center =
+        frame.topLeft +
+        Offset(eye.center.dx * frame.width, eye.center.dy * frame.height);
+    final delta = point - center;
+    final width = eye.width * frame.width;
+    return Offset(
+      delta.dx / math.max(22, width * .73),
+      delta.dy / math.max(22, math.max(eye.height * frame.height, width * .49)),
+    ).distanceSquared;
+  }
+
+  final left = score(boxes.$1), right = score(boxes.$2);
+  if (math.min(left, right) > 1) return null;
+  return left > right;
 }
 
 class LashEyePainter extends CustomPainter {
@@ -81,10 +127,15 @@ class LashStage extends StatefulWidget {
     required this.onStart,
     required this.onInspect,
     required this.viewport,
+    required this.pair,
+    required this.onPair,
+    required this.onEye,
   });
   final MakeupPhoto photo;
   final MakeupDesign design;
-  final bool right;
+  final bool right, pair;
+  final VoidCallback onPair;
+  final ValueChanged<bool> onEye;
   final LashTool tool;
   final int selected;
   final ValueChanged<int> onSelect;
@@ -112,7 +163,10 @@ class _LashStageState extends State<LashStage> {
     builder: (context, constraints) {
       final size = constraints.biggest;
       if (size.isEmpty) return const SizedBox.shrink();
-      final frame = eyeFrame(widget.photo, size, widget.right);
+      final frame = widget.pair
+          ? lashPairFrame(widget.photo, size)
+          : eyeFrame(widget.photo, size, widget.right);
+      final eyes = widget.pair ? _eyeBoxes(widget.photo) : null;
       final original = _held != null;
       final control = widget.viewport;
       final pointMode = widget.tool == LashTool.curve && !original;
@@ -133,7 +187,14 @@ class _LashStageState extends State<LashStage> {
         if (_pointer != null) return;
         _pointer = event.pointer;
         _panInstead = false;
-        if (!pointMode) return;
+        if (!pointMode) {
+          // Dragging over the reference eye must never displace the active one.
+          _panInstead =
+              widget.pair &&
+              _eyeAt(eyes, frame, control.toScene(event.localPosition)) !=
+                  widget.right;
+          return;
+        }
         double best = 31;
         int? index;
         for (var i = 0; i < points.length; i++) {
@@ -160,6 +221,8 @@ class _LashStageState extends State<LashStage> {
       final inEdit = widget.tool != LashTool.view && !original;
       final hint = original
           ? '原图'
+          : widget.pair
+          ? '画面${widget.right ? "右" : "左"}眼 · 轻点换眼'
           : switch (widget.tool) {
               LashTool.move => '拖动整排睫毛 · 双指缩放',
               LashTool.curve => '拖动下方圆点修弧线',
@@ -178,6 +241,14 @@ class _LashStageState extends State<LashStage> {
                 onPointerCancel: end,
                 child: PhotoViewport(
                   controller: control,
+                  onTap: !widget.pair || original
+                      ? null
+                      : (point) {
+                          final target = _eyeAt(eyes, frame, point);
+                          if (target != null && target != widget.right) {
+                            widget.onEye(target);
+                          }
+                        },
                   minScale: .5,
                   maxScale: 5,
                   onSceneDragStart: !inEdit
@@ -232,7 +303,7 @@ class _LashStageState extends State<LashStage> {
                 Positioned(
                   top: 12,
                   left: 12,
-                  right: 12,
+                  right: MediaQuery.textScalerOf(context).scale(13) * 4 + 61,
                   child: IgnorePointer(
                     child: Align(
                       alignment: Alignment.centerLeft,
@@ -258,6 +329,22 @@ class _LashStageState extends State<LashStage> {
                           ),
                         ),
                       ),
+                    ),
+                  ),
+                ),
+              if (!_moving && size.height > 128)
+                Positioned(
+                  top: 7,
+                  right: 8,
+                  child: Semantics(
+                    selected: widget.pair,
+                    child: _hud(
+                      widget.pair ? '单眼放大' : '双眼同看',
+                      widget.pair
+                          ? Icons.zoom_in_rounded
+                          : Icons.visibility_outlined,
+                      widget.onPair,
+                      key: const ValueKey('lash-pair'),
                     ),
                   ),
                 ),

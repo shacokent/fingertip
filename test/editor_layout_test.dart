@@ -2,6 +2,8 @@ import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:offline_nail_demo/services/local_works.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
 import 'package:offline_nail_demo/models/nail_models.dart';
@@ -23,6 +25,117 @@ void main() {
   });
   tearDown(() async {
     if (await temporary.exists()) await temporary.delete(recursive: true);
+  });
+
+  test('Chinese colour and material fragments can be searched together', () {
+    final blue = findNailStyles(NailStyle.all, '蓝色猫眼');
+    expect(blue.map((s) => s.name), contains('蓝宝石猫眼'));
+    expect(blue, equals(findNailStyles(NailStyle.all, '蓝 猫眼')));
+    expect(blue.any((s) => s.pattern == NailPattern.chrome), isFalse);
+    expect(
+      findNailStyles(NailStyle.all, '白色').map((s) => s.name),
+      isNot(contains('乌木黑')),
+    );
+    expect(findNailStyles(NailStyle.all, '不存在'), isEmpty);
+  });
+
+  testWidgets(
+    'search stays inline with keyboard and locates the chosen shade',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(320, 640);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetViewInsets);
+      await _open(tester, library, textScale: 1.3);
+      Finder key(String id) => find.byKey(ValueKey(id));
+      await _tapVisible(tester, key('nail-search'));
+      tester.view.viewInsets = const FakeViewPadding(bottom: 285);
+      await tester.pumpAndSettle();
+      await tester.enterText(key('nail-query'), '蓝色 猫眼');
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(tester.getSize(find.byType(NailScene)).height, greaterThan(90));
+      final found = NailStyle.all.firstWhere((s) => s.name == '蓝宝石猫眼');
+      final card = key('inline-style-${found.id}');
+      await _tapVisible(tester, card);
+      await _until(tester, () => _scene(tester).styles[0]?.id == found.id);
+      tester.view.resetViewInsets();
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<TextField>(key('nail-query')).controller!.text,
+        '蓝色 猫眼',
+      );
+      await _tapVisible(tester, key('nail-search-close'));
+      expect(card.hitTestable(), findsOneWidget);
+      await _tapVisible(tester, key('inline-category-classic'));
+      expect(card, findsNothing);
+      await _tapVisible(tester, key('nail-locate'));
+      expect(card.hitTestable(), findsOneWidget);
+      await _close(tester);
+    },
+  );
+
+  testWidgets('exit protects only unsaved looks, including side plans', (
+    tester,
+  ) async {
+    const channel = MethodChannel('plugins.flutter.io/path_provider');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async => temporary.path);
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    Finder key(String id) => find.byKey(ValueKey(id));
+    await tester.pumpWidget(
+      const MaterialApp(home: Scaffold(body: Text('home'))),
+    );
+    final nav = Navigator.of(tester.element(find.text('home')));
+    Future<void> open() async {
+      nav.push<void>(
+        MaterialPageRoute(
+          builder: (_) => EditorPage(analysis: _analysis(), library: library),
+        ),
+      );
+      await _until(tester, () => find.byType(NailScene).evaluate().isNotEmpty);
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> back() async {
+      await nav.maybePop();
+      await tester.pumpAndSettle();
+    }
+
+    await open();
+    await _tapVisible(tester, key('inline-style-wine'));
+    await _until(tester, () => _scene(tester).styles[0]?.id == 'wine');
+    await _tapVisible(tester, find.byTooltip('撤销'));
+    await _until(tester, () => _scene(tester).styles[0]?.id == 'rose');
+    await back();
+    expect(find.text('home'), findsOneWidget);
+    await open();
+    await _tapVisible(tester, key('nail-plan-add'));
+    await _tapVisible(tester, key('inline-style-wine'));
+    await _until(tester, () => _scene(tester).styles[0]?.id == 'wine');
+    await back();
+    expect(find.text('有 2 个方案未保存'), findsOneWidget);
+    await _tapVisible(tester, key('nail-continue'));
+    expect(_scene(tester).styles[0]?.id, 'wine');
+    await _tapVisible(tester, find.byTooltip('保存或导出'));
+    await tester.tap(find.text('保存到本机'));
+    await _until(
+      tester,
+      () => find.text('已保存到首页的「我的作品」').evaluate().isNotEmpty,
+    );
+    await back();
+    expect(find.text('还有一个方案未保存'), findsOneWidget);
+    await tester.tap(key('nail-save-exit'));
+    await _until(tester, () => find.text('home').evaluate().isNotEmpty);
+    final works = await tester.runAsync(() => loadLocalWorks(root: temporary));
+    expect(works, hasLength(2));
+    expect(
+      works!.first.file.readAsBytesSync(),
+      isNot(orderedEquals(works.last.file.readAsBytesSync())),
+    );
+    await _close(tester);
   });
 
   testWidgets(

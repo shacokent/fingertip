@@ -18,6 +18,20 @@ import UIKit
       channel.setMethodCallHandler { call, result in
         if call.method == "getVersion" {
           result(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)
+        } else if call.method == "getDraftDirectory" {
+          do {
+            let files = FileManager.default
+            var directory = try files.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                          appropriateFor: nil, create: true)
+              .appendingPathComponent("MakeupDrafts", isDirectory: true)
+            try files.createDirectory(at: directory, withIntermediateDirectories: true)
+            var options = URLResourceValues()
+            options.isExcludedFromBackup = true
+            try directory.setResourceValues(options)
+            result(directory.path)
+          } catch {
+            result(FlutterError(code: "draft_directory", message: "本机草稿目录不可用", details: nil))
+          }
         } else if call.method == "getCameraDeviceOrientation" {
           // The camera backend uses UIDevice's physical pose for AF/AE points.
           // Dart's four-direction stream retains its last pose when flat.

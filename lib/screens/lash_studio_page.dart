@@ -13,6 +13,10 @@ typedef LashResult = ({bool right, MakeupDesign design});
 
 enum _Tab { align, style, shape }
 
+enum _Exit { apply, discard }
+
+typedef _Edit = ({LashResult result, _Tab tab, bool curve, int anchor});
+
 /// Edits stay local to this page until Done. The parent records a single
 /// history step, while this page keeps one undo entry per gesture.
 class LashStudioPage extends StatefulWidget {
@@ -32,14 +36,21 @@ class LashStudioPage extends StatefulWidget {
 class _LashStudioPageState extends State<LashStudioPage> {
   static const _ink = Color(0xff803e50);
   static const _soft = Color(0xfff6e4e7);
-  final _undo = <LashResult>[], _redo = <LashResult>[];
-  final _viewport = TransformationController();
+  final _undo = <_Edit>[], _redo = <_Edit>[];
+  // Keep the magnification, framing and chosen pin when checking another
+  // eye. The shared view gets its own camera, independent from both closeups.
+  final _views = List.generate(3, (_) => TransformationController());
+  bool _pair = false;
+  TransformationController get _viewport =>
+      _views[_pair ? 2 : (_right ? 1 : 0)];
   late MakeupDesign _design = widget.design;
   late bool _right = widget.initialRight;
   late _Tab _tab = _active.amount > 0 ? _Tab.align : _Tab.style;
   MakeupLayer get _active => _design.lash(_right);
   bool _curve = false, _started = false;
-  int _anchor = 2;
+  final _anchors = [2, 2];
+  int get _anchor => _anchors[_right ? 1 : 0];
+  set _anchor(int value) => _anchors[_right ? 1 : 0] = value;
   LashResult get _snapshot => (right: _right, design: _design);
   int get _index => (_right ? 5 : 0) + _anchor;
   String get _pointName =>
@@ -49,7 +60,9 @@ class _LashStudioPageState extends State<LashStudioPage> {
 
   @override
   void dispose() {
-    _viewport.dispose();
+    for (final camera in _views) {
+      camera.dispose();
+    }
     super.dispose();
   }
 
@@ -58,7 +71,12 @@ class _LashStudioPageState extends State<LashStudioPage> {
     setState(() {
       if (!continuous || !_started) {
         if (_undo.length >= 60) _undo.removeAt(0);
-        _undo.add(_snapshot);
+        _undo.add((
+          result: _snapshot,
+          tab: _tab,
+          curve: _curve,
+          anchor: _anchor,
+        ));
         _redo.clear();
       }
       _started = continuous;
@@ -71,12 +89,19 @@ class _LashStudioPageState extends State<LashStudioPage> {
     if (from.isEmpty) return;
     final old = from.removeLast();
     setState(() {
-      (undo ? _redo : _undo).add((right: old.right, design: _design));
-      if (old.right != _right) _viewport.value = Matrix4.identity();
-      _right = old.right;
-      _design = old.design;
+      (undo ? _redo : _undo).add((
+        result: (right: old.result.right, design: _design),
+        tab: old.tab,
+        curve: old.curve,
+        anchor: old.anchor,
+      ));
+      _right = old.result.right;
+      _design = old.result.design;
+      _tab = old.tab;
+      _curve = old.curve;
+      _anchor = old.anchor;
       _started = false;
-      if (_active.amount == 0 && _tab == _Tab.align) _tab = _Tab.style;
+      if (_active.amount == 0) _tab = _Tab.style;
     });
   }
 
@@ -85,21 +110,19 @@ class _LashStudioPageState extends State<LashStudioPage> {
     setState(() {
       _right = right;
       _started = false;
-      _anchor = 2;
-      _viewport.value = Matrix4.identity();
       if (_active.amount == 0) _tab = _Tab.style;
     });
   }
 
-  void _choose(int index) => _edit(
-    _design.setLash(
-      _right,
-      _active.copyWith(
-        style: index,
-        amount: _active.amount > 0 ? _active.amount : .62,
-      ),
+  MakeupDesign _trial(int index) => _design.setLash(
+    _right,
+    _active.copyWith(
+      style: index,
+      amount: _active.amount > 0 ? _active.amount : .62,
     ),
   );
+
+  void _choose(int index) => _edit(_trial(index));
 
   void _move(Offset delta, {bool continuous = false}) {
     if (_active.amount == 0) return;
@@ -135,61 +158,62 @@ class _LashStudioPageState extends State<LashStudioPage> {
           initialStyle: _active.style,
           initialRight: _right,
           allowApply: true,
+          previewBuilder: (style) => _GuidePreview(
+            photo: widget.photo,
+            design: _trial(style),
+            onOpen: () => _inspect(trial: _trial(style)),
+          ),
         ),
       ),
     );
     if (!mounted || index == null) return;
-    _choose(index);
+    final trial = _trial(index);
+    if (trial == _design) return;
+    _edit(trial);
     setState(() => _tab = _Tab.style);
   }
 
-  void _inspect() => Navigator.of(context).push<void>(
+  void _inspect({MakeupDesign? trial}) => Navigator.of(context).push<void>(
     MaterialPageRoute(
       builder: (_) => MakeupInspectPage(
         photo: widget.photo,
-        design: _design,
-        initialFocus: _right ? 4 : 3,
+        design: trial ?? _design,
+        initialFocus: _pair || trial != null ? 2 : (_right ? 4 : 3),
       ),
     ),
   );
-
-  void _copy() {
-    _edit(_design.setLash(!_right, _active));
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(
-        const SnackBar(
-          content: Text('已复制款式和参数，保留另一眼的定位。'),
-          duration: Duration(milliseconds: 1450),
-        ),
-      );
-  }
 
   Future<void> _leave() async {
     if (!_changed) {
       Navigator.of(context).pop();
       return;
     }
-    final discard = await showDialog<bool>(
+    final action = await showDialog<_Exit>(
       context: context,
       builder: (dialog) => AlertDialog(
-        title: const Text('放弃这次精修？'),
-        content: const Text('点「完成」可把两眼的调整带回照片。'),
+        title: const Text('保留这次精修？'),
+        scrollable: true,
+        content: const Text('可以将两眼的款式和定位带回照片，继续调整其他妆效。'),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(dialog, false),
-            child: const Text('继续编辑'),
+            onPressed: () => Navigator.pop(dialog, _Exit.discard),
+            child: const Text('放弃修改'),
           ),
           TextButton(
-            onPressed: () => Navigator.pop(dialog, true),
-            child: const Text('放弃修改'),
+            onPressed: () => Navigator.pop(dialog),
+            child: const Text('继续编辑'),
+          ),
+          FilledButton(
+            key: const ValueKey('lash-apply-exit'),
+            onPressed: () => Navigator.pop(dialog, _Exit.apply),
+            child: const Text('应用到照片'),
           ),
         ],
       ),
     );
-    if (!mounted || discard != true) return;
+    if (!mounted || action == null) return;
     setState(() => _allowClose = true);
-    Navigator.pop(context);
+    Navigator.pop(context, action == _Exit.apply ? _snapshot : null);
   }
 
   @override
@@ -281,7 +305,13 @@ class _LashStudioPageState extends State<LashStudioPage> {
                   const SizedBox(height: 8),
                   Expanded(
                     child: LashStage(
-                      key: ValueKey(_right),
+                      key: ValueKey((_pair, _right)),
+                      pair: _pair,
+                      onPair: () => setState(() {
+                        _pair = !_pair;
+                        _started = false;
+                      }),
+                      onEye: _selectEye,
                       viewport: _viewport,
                       photo: widget.photo,
                       design: _design,
@@ -568,7 +598,11 @@ class _LashStudioPageState extends State<LashStudioPage> {
         ),
         const SizedBox(height: 8),
         Text(
-          _curve ? '先点选圆点，再用箭头微调根部位置。' : '只移动所选眼的睫毛，另一眼保持不变。',
+          _curve
+              ? '先点选圆点，再用箭头微调根部位置。'
+              : _pair
+              ? '点另一只眼切换，拖动选中眼的睫毛校正。'
+              : '只移动所选眼的睫毛，另一眼保持不变。',
           style: Theme.of(context).textTheme.bodySmall,
           textAlign: TextAlign.center,
         ),
@@ -768,7 +802,10 @@ class _LashStudioPageState extends State<LashStudioPage> {
 
   Widget _footer() {
     final empty = _active.amount == 0;
-    final canBorrow = empty && _design.lash(!_right).amount > 0;
+    final other = _design.lash(!_right);
+    final canBorrow = empty && other.amount > 0;
+    final sameStyle = !empty && _active == other;
+    final target = _right ? '左眼' : '右眼';
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 3, 12, 6),
       child: Row(
@@ -778,15 +815,25 @@ class _LashStudioPageState extends State<LashStudioPage> {
             child: TextButton.icon(
               key: const ValueKey('lash-copy'),
               onPressed: canBorrow
-                  ? () => _edit(_design.setLash(_right, _design.lash(!_right)))
-                  : empty
+                  ? () => _edit(_design.setLash(_right, other))
+                  : empty || sameStyle
                   ? null
-                  : _copy,
+                  : () => _edit(_design.setLash(!_right, _active)),
               style: TextButton.styleFrom(
                 padding: const EdgeInsets.symmetric(horizontal: 5),
               ),
-              icon: const Icon(Icons.flip_outlined, size: 18),
-              label: _FitLabel(canBorrow ? '沿用另一眼款式' : '复制款式到另一眼', size: 13),
+              icon: Icon(
+                sameStyle ? Icons.done_all_rounded : Icons.flip_outlined,
+                size: 18,
+              ),
+              label: _FitLabel(
+                sameStyle
+                    ? '双眼款式相同'
+                    : canBorrow
+                    ? '沿用画面$target款式'
+                    : '复制款式到画面$target',
+                size: 13,
+              ),
             ),
           ),
           const SizedBox(width: 5),
@@ -813,6 +860,65 @@ class _LashStudioPageState extends State<LashStudioPage> {
       ),
     );
   }
+}
+
+/// Shows the prospective result without mutating this session. Opening the
+/// same inspect page keeps the comparison and zoom gestures consistent.
+class _GuidePreview extends StatelessWidget {
+  const _GuidePreview({
+    required this.photo,
+    required this.design,
+    required this.onOpen,
+  });
+  final MakeupPhoto photo;
+  final MakeupDesign design;
+  final VoidCallback onOpen;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    button: true,
+    label: '放大查看两眼试戴预览',
+    child: GestureDetector(
+      key: const ValueKey('lash-guide-preview'),
+      onTap: onOpen,
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(16),
+        child: AspectRatio(
+          aspectRatio: 3.45,
+          child: LayoutBuilder(
+            builder: (_, box) => Stack(
+              fit: StackFit.expand,
+              children: [
+                RepaintBoundary(
+                  child: CustomPaint(
+                    key: const ValueKey('lash-guide-preview-image'),
+                    painter: LashEyePainter(
+                      photo,
+                      design,
+                      lashPairFrame(photo, box.biggest),
+                    ),
+                  ),
+                ),
+                const Positioned(
+                  right: 6,
+                  bottom: 5,
+                  child: CircleAvatar(
+                    radius: 15,
+                    backgroundColor: Color(0xdcffffff),
+                    child: Icon(
+                      Icons.fullscreen_rounded,
+                      size: 21,
+                      color: Color(0xff803e50),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
 }
 
 class _FitLabel extends StatelessWidget {

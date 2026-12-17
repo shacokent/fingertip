@@ -4,7 +4,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 
+import '../services/makeup_drafts.dart';
 import '../widgets/studio_illustration.dart';
+import 'makeup_drafts_page.dart';
 import 'camera_page.dart';
 import 'live_makeup_page.dart';
 import 'nail_home_page.dart';
@@ -23,13 +25,14 @@ class HomePage extends StatefulWidget {
 }
 
 class _HomePageState extends State<HomePage> {
-  String _version = '0.21.0';
+  String _version = '0.22.0';
   bool _opening = false;
 
   @override
   void initState() {
     super.initState();
     unawaited(_loadVersion());
+    unawaited(MakeupDrafts.local.load());
   }
 
   Future<void> _loadVersion() async {
@@ -130,6 +133,50 @@ class _HomePageState extends State<HomePage> {
                     _module(nails: true, compact: compact),
                     const SizedBox(height: 14),
                     _module(nails: false, compact: compact),
+                    ListenableBuilder(
+                      listenable: MakeupDrafts.local,
+                      builder: (_, _) {
+                        final count = MakeupDrafts.local.items.length;
+                        if (count == 0 && !MakeupDrafts.local.failed) {
+                          return const SizedBox.shrink();
+                        }
+                        return Padding(
+                          padding: const EdgeInsets.only(top: 10),
+                          child: Material(
+                            color: const Color(0xFFFBF3EF),
+                            borderRadius: BorderRadius.circular(18),
+                            clipBehavior: Clip.antiAlias,
+                            child: ListTile(
+                              key: const ValueKey('home-drafts'),
+                              visualDensity: VisualDensity.compact,
+                              leading: const Icon(
+                                Icons.edit_note_rounded,
+                                color: Color(0xFF803E50),
+                              ),
+                              title: Text(
+                                count > 0 ? '继续试妆  ·  $count 份草稿' : '查看试妆草稿',
+                                style: const TextStyle(
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              trailing: const Icon(Icons.chevron_right_rounded),
+                              onTap: () {
+                                if (!_opening) {
+                                  Navigator.of(context).push<void>(
+                                    MaterialPageRoute(
+                                      builder: (_) => MakeupDraftsPage(
+                                        store: MakeupDrafts.local,
+                                      ),
+                                    ),
+                                  );
+                                }
+                              },
+                            ),
+                          ),
+                        );
+                      },
+                    ),
                     const SizedBox(height: 8),
                     Wrap(
                       alignment: WrapAlignment.center,
@@ -207,7 +254,7 @@ class _HomePageState extends State<HomePage> {
                           ),
                           const SizedBox(height: 7),
                           const Text(
-                            '完全离线运行，不联网，不收集或上传照片及个人数据。作品仅保存在本机，主动分享的内容由所选应用处理。试戴效果仅供参考。',
+                            '完全离线运行，不联网，不收集或上传照片及个人数据。主动保存的作品和草稿留在本机，主动分享的内容由所选应用处理。试戴效果仅供参考。',
                             style: TextStyle(
                               fontSize: 11.5,
                               height: 1.65,
