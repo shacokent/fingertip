@@ -44,6 +44,22 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('lash guide is available directly without a camera or photo', (
+    tester,
+  ) async {
+    await tester.pumpWidget(const NailStudioApp());
+    await tester.pumpAndSettle();
+    final entry = find.byKey(const ValueKey('home-lash-guide'));
+    await tester.ensureVisible(entry);
+    await tester.tap(entry);
+    await tester.pumpAndSettle();
+    expect(find.text('嫁接图解'), findsOneWidget);
+    expect(find.text('分区排布'), findsWidgets);
+    expect(find.text('根部接法'), findsWidgets);
+    expect(find.byType(LiveMakeupPage), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets(
     'gallery shortcuts are direct, cancellable and do not open a camera',
     (tester) async {

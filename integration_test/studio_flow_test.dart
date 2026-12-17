@@ -7,13 +7,27 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:offline_nail_demo/main.dart';
+import 'package:offline_nail_demo/services/photo_makeup.dart';
+import 'package:offline_nail_demo/widgets/lash_stage.dart';
 import 'package:offline_nail_demo/screens/home_page.dart';
 import 'package:offline_nail_demo/services/nail_renderer.dart';
 import 'package:offline_nail_demo/widgets/makeup_catalog_picker.dart';
 import 'package:path_provider/path_provider.dart';
 
 void main() {
-  IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  if (Platform.isIOS) {
+    // UIKit can enable accessibility as the app becomes active. Give the
+    // engine a chance to register its own handle before testWidgets records
+    // its baseline, preserving Flutter's leak checks during the actual test.
+    setUpAll(() async {
+      final startup = Stopwatch()..start();
+      while (binding.lifecycleState != AppLifecycleState.resumed &&
+          startup.elapsed < const Duration(seconds: 5)) {
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+      }
+    });
+  }
   testWidgets(
     'offline studio, two source shortcuts and live split comparison',
     (tester) async {
@@ -135,6 +149,75 @@ void main() {
       await tap(find.text('港风红唇'));
       await tap(find.byIcon(Icons.zoom_in));
       await capture('makeup');
+      MakeupDesign current() =>
+          tester.widget<MakeupControls>(find.byType(MakeupControls)).design;
+      final initialRight = current().lash(true);
+      await tap(find.text('美睫'));
+      await tap(find.text('画面左'));
+      await tap(find.text('漫画束感'));
+      expect(current().lash(false).style, 2);
+      expect(current().lash(true).style, initialRight.style);
+      await capture('lash-shelf');
+      await tap(key('open-lash-studio'));
+      await until(key('lash-canvas'));
+      await capture('lash-position');
+      List<Offset> points() {
+        final page = tester.widget<LashStage>(find.byType(LashStage));
+        return makeupPoints(page.photo, page.design, MakeupPart.lashes);
+      }
+
+      final before = points();
+      await tester.drag(find.byType(LashStage), const Offset(25, -18));
+      await tester.pumpAndSettle();
+      expect(points()[2].dx, greaterThan(before[2].dx));
+      expect(points().skip(5), before.skip(5));
+      await tap(key('lash-undo'));
+      expect(points(), before);
+      await tap(key('lash-curve'));
+      await tap(key('nudge-向上'));
+      expect(points()[2].dy, lessThan(before[2].dy));
+      expect(points()[3], before[3]);
+      await capture('lash-curve');
+      await tap(key('lash-inspect'));
+      await until(key('inspect-compare'));
+      await capture('lash-detail');
+      await tap(key('inspect-compare'));
+      await capture('lash-split');
+      await tap(key('inspect-close'));
+      await tap(key('lash-tab-shape'));
+      await capture('lash-shape');
+      await tap(key('lash-record'));
+      await capture('lash-record');
+      if (const bool.fromEnvironment('STUDIO_CAPTURE')) {
+        await tap(key('lash-record-save'));
+        await until(find.text('设计卡已保存到「我的作品」'));
+      }
+      navigator.pop();
+      await tester.pumpAndSettle();
+      expect(find.text('设计卡已保存到「我的作品」'), findsNothing);
+      await tap(key('lash-guide'));
+      await capture('lash-map');
+      await tap(find.text('单簇拆解').first);
+      await capture('lash-unit');
+      await tap(find.text('根部接法').first);
+      await capture('lash-root');
+      await tap(key('lash-guide-enlarge'));
+      await capture('lash-large');
+      navigator.pop();
+      await tester.pumpAndSettle();
+      await tap(key('lash-guide-apply'));
+      await tap(key('lash-done'));
+      await tap(find.text('已用'));
+      await capture('used');
+      await tap(key('used-toggle-左侧美睫'));
+      expect(current().lash(false).amount, 0);
+      expect(current().lash(true).amount, initialRight.amount);
+      await tap(key('used-toggle-左侧美睫'));
+      expect(current().lash(false).amount, greaterThan(0));
+      await tap(key('photo-inspect'));
+      await tap(key('inspect-focus-2'));
+      await capture('lash-eyes');
+      await tap(key('inspect-close'));
       if (const bool.fromEnvironment('STUDIO_CAPTURE')) {
         await tap(find.text('保存照片'));
         await until(find.text('已保存到首页的「我的作品」。'));

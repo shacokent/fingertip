@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:image/image.dart' as img;
 import 'package:path_provider/path_provider.dart';
 
+import 'lash_map.dart';
 import 'photo_face_recovery.dart';
 
 part 'photo_makeup_rendering.dart';
@@ -145,6 +146,10 @@ enum MakeupPart {
       '半截眼尾',
       '湿束轻翘',
       '柔弯短睫',
+      '松鼠翘尾',
+      '轻羽开花',
+      '交叉空气',
+      '朵感仙子',
     ],
   ),
   eyeCorner('开眼角', [('自然棕', 0xff71483e)], ['内眼角', '外眼角']),
@@ -230,40 +235,177 @@ enum MakeupPart {
 
 @immutable
 class MakeupLayer {
-  const MakeupLayer({required this.color, this.amount = 0, this.style = 0});
+  const MakeupLayer({
+    required this.color,
+    this.amount = 0,
+    this.style = 0,
+    this.length = 1,
+    this.curl = 1,
+    this.sweep = 0,
+  });
   final Color color;
   final double amount;
   final int style;
 
-  MakeupLayer copyWith({Color? color, double? amount, int? style}) =>
-      MakeupLayer(
-        color: color ?? this.color,
-        amount: amount ?? this.amount,
-        style: style ?? this.style,
-      );
+  /// Relative to this style. Positive sweep always points toward the temple.
+  final double length, curl, sweep;
+
+  MakeupLayer copyWith({
+    Color? color,
+    double? amount,
+    int? style,
+    double? length,
+    double? curl,
+    double? sweep,
+  }) => MakeupLayer(
+    color: color ?? this.color,
+    amount: amount ?? this.amount,
+    style: style ?? this.style,
+    length: length ?? this.length,
+    curl: curl ?? this.curl,
+    sweep: sweep ?? this.sweep,
+  );
+
+  MakeupLayer _bounded(MakeupPart part) => copyWith(
+    amount: amount.isFinite ? amount.clamp(0.0, 1.0) : 0.0,
+    style: style.clamp(0, part.styleNames.length - 1),
+    length: part == MakeupPart.lashes && length.isFinite
+        ? length.clamp(.55, 1.45)
+        : 1,
+    curl: part == MakeupPart.lashes && curl.isFinite ? curl.clamp(.6, 1.4) : 1,
+    sweep: part == MakeupPart.lashes && sweep.isFinite
+        ? sweep.clamp(-.5, .5)
+        : 0,
+  );
+
+  @override
+  int get hashCode => Object.hash(amount, color, style, length, curl, sweep);
+
+  @override
+  bool operator ==(Object other) =>
+      other is MakeupLayer &&
+      amount == other.amount &&
+      color == other.color &&
+      style == other.style &&
+      length == other.length &&
+      curl == other.curl &&
+      sweep == other.sweep;
 }
 
 @immutable
 class MakeupDesign {
-  const MakeupDesign() : _layers = const {}, _points = const {};
-  const MakeupDesign._(this._layers, this._points);
+  const MakeupDesign()
+    : _layers = const {},
+      _points = const {},
+      _rightLash = null;
+  const MakeupDesign._(this._layers, this._points, [this._rightLash]);
   final Map<MakeupPart, MakeupLayer> _layers;
   final Map<MakeupPart, Map<int, Offset>> _points;
 
+  // Shared styles stay compact. The optional override always refers to the
+  // screen-right eye; it contains pigments, never photograph coordinates.
+  final MakeupLayer? _rightLash;
+  bool get hasSplitLashes => _rightLash != null;
+  MakeupLayer lash(bool right) =>
+      (right ? _rightLash : null) ?? layer(MakeupPart.lashes);
   MakeupLayer layer(MakeupPart part) =>
       _layers[part] ?? MakeupLayer(color: part._shadeColor(0));
 
   /// Apply a preset without losing adjustments to the photographed contours.
   MakeupDesign replaceLayers(MakeupDesign preset) =>
-      MakeupDesign._(preset._layers, _points);
+      MakeupDesign._(preset._layers, _points, preset._rightLash);
 
-  MakeupDesign setLayer(MakeupPart part, MakeupLayer layer) => MakeupDesign._({
-    ..._layers,
-    part: layer.copyWith(
-      amount: layer.amount.isFinite ? layer.amount.clamp(0.0, 1.0) : 0.0,
-      style: layer.style.clamp(0, part.styleNames.length - 1),
-    ),
-  }, _points);
+  MakeupDesign setLayer(MakeupPart part, MakeupLayer layer) => MakeupDesign._(
+    {..._layers, part: layer._bounded(part)},
+    _points,
+    part == MakeupPart.lashes ? null : _rightLash,
+  );
+
+  MakeupDesign setLash(bool right, MakeupLayer value) {
+    final checked = value._bounded(MakeupPart.lashes);
+    if (checked == lash(right)) return this;
+    final left = right ? lash(false) : checked;
+    final other = right ? checked : lash(true);
+    return MakeupDesign._(
+      {..._layers, MakeupPart.lashes: left},
+      _points,
+      left == other ? null : other,
+    );
+  }
+
+  // Upper and lower eyelids have different baselines. Preserve each eye's
+  // corrections when switching styles, keeping the visible indices 0..9.
+  int _pointKey(MakeupPart part, int index) =>
+      part == MakeupPart.lashes && lash(index >= 5).style == 5
+      ? index + 10
+      : index;
+
+  MakeupDesign resetLashPoints(bool right) {
+    const part = MakeupPart.lashes;
+    final start = _pointKey(part, right ? 5 : 0);
+    final offsets = _points[part];
+    if (offsets == null ||
+        !offsets.keys.any((i) => i >= start && i < start + 5)) {
+      return this;
+    }
+    final kept = Map<int, Offset>.of(offsets)
+      ..removeWhere((i, _) => i >= start && i < start + 5);
+    return MakeupDesign._(_layers, {..._points, part: kept}, _rightLash);
+  }
+
+  /// Translate an entire baseline by a single safe delta. Clamping the five
+  /// handles independently would deform the lash line near a boundary.
+  MakeupDesign moveLash(MakeupPhoto photo, bool right, Offset normalizedDelta) {
+    if (!normalizedDelta.isFinite || normalizedDelta == Offset.zero) {
+      return this;
+    }
+    const part = MakeupPart.lashes;
+    final origins = _controls(photo, this, part);
+    if (origins.length != 10) return this;
+    final current = _adjustedPoints(origins, this, part);
+    final start = right ? 5 : 0;
+    var fraction = 1.0;
+    for (var i = start; i < start + 5; i++) {
+      fraction = math.min(
+        fraction,
+        _lashStep(photo, origins[i], current[i], normalizedDelta),
+      );
+    }
+    if (fraction == 0) return this;
+    final offset = normalizedDelta * fraction;
+    final corrections = {
+      ...?_points[part],
+      for (var i = start; i < start + 5; i++)
+        _pointKey(part, i): current[i] - origins[i] + offset,
+    };
+    return MakeupDesign._(_layers, {..._points, part: corrections}, _rightLash);
+  }
+
+  static double _lashStep(
+    MakeupPhoto photo,
+    Offset origin,
+    Offset current,
+    Offset d,
+  ) {
+    double allowed(
+      double coordinate,
+      double movement,
+      double reference,
+      double margin,
+    ) {
+      if (movement == 0) return 1;
+      final edge = movement > 0
+          ? math.min(1.0, reference + margin)
+          : math.max(0.0, reference - margin);
+      return ((edge - coordinate) / movement).clamp(0.0, 1.0);
+    }
+
+    final limit = photo.faceWidth * .1;
+    return math.min(
+      allowed(current.dx, d.dx, origin.dx, limit),
+      allowed(current.dy, d.dy, origin.dy, limit * photo.aspect),
+    );
+  }
 
   MakeupDesign setPoint(
     MakeupPhoto photo,
@@ -278,22 +420,40 @@ class MakeupDesign {
     final origin = controls[index];
     final delta = normalized - origin;
     final limit = photo.faceWidth * (part == MakeupPart.eyeCorner ? .045 : .11);
-    final bounded =
+    var bounded =
         origin +
         (delta.distance > limit ? delta / delta.distance * limit : delta);
+    if (part == MakeupPart.lashes) {
+      final current = _adjustedPoints(controls, this, part);
+      final eye = _eyes(photo)[index ~/ 5];
+      final start = current[index];
+      final d = normalized - start;
+      // Compare neighbouring points along the rolled face axis in true pixel
+      // proportions, so that a drag cannot reverse the eyelid curve.
+      var fraction = _lashStep(photo, origin, start, d);
+      final along = eye._along(d);
+      final neighbor = index + along.sign.toInt();
+      if (along != 0 && neighbor >= 0 && neighbor ~/ 5 == index ~/ 5) {
+        final gap = (eye._along(start - current[neighbor])).abs();
+        final room = math.max(0.0, gap - eye.width * .085);
+        fraction = math.min(fraction, room / along.abs());
+      }
+      if (fraction == 0 || d == Offset.zero) return this;
+      bounded = start + d * fraction;
+    }
     return MakeupDesign._(_layers, {
       ..._points,
       part: {
         ...?_points[part],
-        index:
+        _pointKey(part, index):
             Offset(bounded.dx.clamp(0.0, 1.0), bounded.dy.clamp(0.0, 1.0)) -
             origin,
       },
-    });
+    }, _rightLash);
   }
 
   MakeupDesign resetPoints(MakeupPart part) =>
-      MakeupDesign._(_layers, {..._points}..remove(part));
+      MakeupDesign._(_layers, {..._points}..remove(part), _rightLash);
 }
 
 enum MakeupLookGroup {
@@ -748,13 +908,17 @@ class MakeupFaceGeometry {
 
 class MakeupPhoto extends MakeupFaceGeometry {
   MakeupPhoto(this.image, Map<String, List<Offset>> regions)
-    : super(regions, aspect: image.width / image.height);
+    : _upperLashes = const [],
+      super(regions, aspect: image.width / image.height);
 
   MakeupPhoto._(
     this.image,
     Map<String, List<Offset>> regions,
     _SkinSample? tone,
+    this._upperLashes,
   ) : super._(regions, image.width / image.height, tone);
+
+  final List<Offset> _upperLashes;
 
   final ui.Image image;
   void dispose() => image.dispose();
@@ -1119,7 +1283,13 @@ Future<MakeupPhoto> prepareMakeupPhoto(String path) async {
       }
       tone = null;
     }
-    final prepared = MakeupPhoto._(image, regions, tone);
+    final roots = regions['eyeA']!.length <= 8 && regions['eyeB']!.length <= 8
+        ? await _fitSparseLashes(
+            image,
+            MakeupFaceGeometry(regions, aspect: aspect),
+          )
+        : const <Offset>[];
+    final prepared = MakeupPhoto._(image, regions, tone, roots);
     image = null;
     return prepared;
   } finally {

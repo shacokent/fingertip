@@ -8,6 +8,7 @@ import 'photo_makeup.dart';
 
 extension MakeupLayers on MakeupDesign {
   bool get hasPigment =>
+      lash(true).amount > 0 ||
       MakeupPart.values.any((part) => layer(part).amount > 0);
 }
 
@@ -42,6 +43,13 @@ class MakeupRecipe {
         );
       }
     }
+    if (design.hasSplitLashes) {
+      final right = design.lash(true);
+      scaled = scaled.setLash(
+        true,
+        right.copyWith(amount: right.amount * strength),
+      );
+    }
     return scaled;
   }
 
@@ -51,8 +59,21 @@ class MakeupRecipe {
       final base = design.layer(part).amount;
       if (base > 0) return (current.layer(part).amount / base).clamp(0.0, 1.0);
     }
-    return 0;
+    final right = design.lash(true).amount;
+    return right == 0 ? 0 : (current.lash(true).amount / right).clamp(0.0, 1.0);
   }
+
+  // Preserve the existing three-number representation for standard layers.
+  static List<num> _encodeLayer(MakeupLayer layer) => [
+    layer.color.toARGB32(),
+    layer.amount,
+    layer.style,
+    if (layer.length != 1 || layer.curl != 1 || layer.sweep != 0) ...[
+      layer.length,
+      layer.curl,
+      layer.sweep,
+    ],
+  ];
 
   // Intentionally whitelist the cosmetic fields. Face points, images, skin
   // samples and file paths never belong to a reusable look.
@@ -61,34 +82,70 @@ class MakeupRecipe {
     'name': label,
     'layers': {
       for (final part in MakeupPart.values)
-        if (design.layer(part) case final layer when layer.amount > 0)
-          part.name: [layer.color.toARGB32(), layer.amount, layer.style],
+        if (design.layer(part) case final layer
+            when layer.amount > 0 ||
+                (part == MakeupPart.lashes && design.hasSplitLashes))
+          part.name: _encodeLayer(layer),
+      if (design.hasSplitLashes) 'lashRight': _encodeLayer(design.lash(true)),
     },
   };
+
+  static MakeupLayer _decodeLayer(
+    Object? raw,
+    MakeupPart part, {
+    bool mayBeOff = false,
+  }) {
+    if (raw case [int color, num amount, int style, ...final extras]
+        when (amount > 0 || (mayBeOff && amount == 0)) &&
+            amount <= 1 &&
+            color >= 0xff000000 &&
+            color <= 0xffffffff &&
+            style >= 0 &&
+            style < part.styleNames.length) {
+      final layer = MakeupLayer(
+        color: Color(color),
+        amount: amount.toDouble(),
+        style: style,
+      );
+      if (extras.isEmpty) return layer;
+      if (extras case [num length, num curl, num sweep]
+          when part == MakeupPart.lashes &&
+              length >= .55 &&
+              length <= 1.45 &&
+              curl >= .6 &&
+              curl <= 1.4 &&
+              sweep >= -.5 &&
+              sweep <= .5) {
+        return layer.copyWith(
+          length: length.toDouble(),
+          curl: curl.toDouble(),
+          sweep: sweep.toDouble(),
+        );
+      }
+    }
+    throw const FormatException('妆容的配色信息无法读取。');
+  }
 
   static MakeupRecipe _decode(Object? raw) {
     if (raw case {'id': int id, 'name': String name, 'layers': Map layers}) {
       var design = const MakeupDesign();
+      final split = layers.containsKey('lashRight');
       for (final part in MakeupPart.values) {
         if (!layers.containsKey(part.name)) continue;
-        if (layers[part.name] case [int color, num amount, int style]
-            when amount > 0 &&
-                amount <= 1 &&
-                color >= 0xff000000 &&
-                color <= 0xffffffff &&
-                style >= 0 &&
-                style < part.styleNames.length) {
-          design = design.setLayer(
+        design = design.setLayer(
+          part,
+          _decodeLayer(
+            layers[part.name],
             part,
-            MakeupLayer(
-              color: Color(color),
-              amount: amount.toDouble(),
-              style: style,
-            ),
-          );
-        } else {
-          throw const FormatException('妆容的配色信息无法读取。');
-        }
+            mayBeOff: split && part == MakeupPart.lashes,
+          ),
+        );
+      }
+      if (split) {
+        design = design.setLash(
+          true,
+          _decodeLayer(layers['lashRight'], MakeupPart.lashes, mayBeOff: true),
+        );
       }
       if (design.hasPigment && name.trim().isNotEmpty) {
         return MakeupRecipe._(name, design, id: id);

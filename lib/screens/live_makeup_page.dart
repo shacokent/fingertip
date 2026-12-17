@@ -63,9 +63,12 @@ class _LiveMakeupPageState extends State<LiveMakeupPage>
   bool get _supported =>
       widget.previewBuilder != null || Platform.isAndroid || Platform.isIOS;
   bool get _cameraAction => _ready && !_busy && !_closing && !_flipping;
-  bool get _hasMakeup => MakeupPart.values.any(
-    (part) => part != MakeupPart.eyeCorner && _design.layer(part).amount > 0,
-  );
+  bool get _hasMakeup =>
+      _design.lash(true).amount > 0 ||
+      MakeupPart.values.any(
+        (part) =>
+            part != MakeupPart.eyeCorner && _design.layer(part).amount > 0,
+      );
 
   @override
   void initState() {
@@ -339,7 +342,7 @@ class _LiveMakeupPageState extends State<LiveMakeupPage>
     }
   }
 
-  Future<void> _editPhoto({required bool capture}) async {
+  Future<void> _editPhoto({required bool capture, bool? lashRight}) async {
     if (_busy ||
         _closing ||
         (capture && (!_cameraAction || _tracking.value == null))) {
@@ -385,6 +388,7 @@ class _LiveMakeupPageState extends State<LiveMakeupPage>
             initialPath: photoPath,
             initialDesign: design,
             initialRecipe: look,
+            initialLashRight: lashRight,
           ),
         ),
       );
@@ -487,6 +491,16 @@ class _LiveMakeupPageState extends State<LiveMakeupPage>
                   design: _design,
                   recipe: _look,
                   enabled: !_busy && !_closing,
+                  onLashStudio: (right) async {
+                    if (_cameraAction && _tracking.value != null) {
+                      await _editPhoto(capture: true, lashRight: right);
+                    } else if (_error != null || !_supported) {
+                      await _editPhoto(capture: false, lashRight: right);
+                    } else {
+                      _message('请让一张清晰的正脸入镜，或从相册选择照片。');
+                    }
+                    return null;
+                  },
                   onChanged: (design, recipe) => setState(() {
                     _design = design;
                     _look = recipe;

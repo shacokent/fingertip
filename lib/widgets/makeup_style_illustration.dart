@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import '../services/photo_makeup.dart';
 
 /// Small schematic cards show the shape of the lashes and the palette of a
 /// complete look independently of the photo currently being edited.
@@ -8,6 +9,7 @@ class MakeupStyleIllustration extends StatelessWidget {
   const MakeupStyleIllustration({
     super.key,
     required this.lashStyle,
+    this.rightLashStyle,
     this.lashesOnly = false,
     this.shadow = const Color(0xFFBD8B86),
     this.cheek = const Color(0xFFD58E90),
@@ -16,6 +18,7 @@ class MakeupStyleIllustration extends StatelessWidget {
   });
 
   final int lashStyle, lipFinish;
+  final int? rightLashStyle;
   final bool lashesOnly;
   final Color shadow, cheek, lip;
 
@@ -23,6 +26,7 @@ class MakeupStyleIllustration extends StatelessWidget {
   Widget build(BuildContext context) => CustomPaint(
     painter: _MakeupStylePainter(
       lashStyle,
+      rightLashStyle ?? lashStyle,
       lashesOnly,
       shadow,
       cheek,
@@ -36,6 +40,7 @@ class MakeupStyleIllustration extends StatelessWidget {
 class _MakeupStylePainter extends CustomPainter {
   const _MakeupStylePainter(
     this.lashStyle,
+    this.rightLashStyle,
     this.lashesOnly,
     this.shadow,
     this.cheek,
@@ -43,7 +48,7 @@ class _MakeupStylePainter extends CustomPainter {
     this.lipFinish,
   );
 
-  final int lashStyle, lipFinish;
+  final int lashStyle, rightLashStyle, lipFinish;
   final bool lashesOnly;
   final Color shadow, cheek, lip;
 
@@ -57,8 +62,8 @@ class _MakeupStylePainter extends CustomPainter {
     );
     canvas.scale(scale);
     if (lashesOnly) {
-      canvas.translate(6, 25);
-      canvas.scale(1.75);
+      canvas.translate(11, 29);
+      canvas.scale(1.59);
       _eye(canvas);
     } else {
       final face = Path()
@@ -90,7 +95,7 @@ class _MakeupStylePainter extends CustomPainter {
       canvas.save();
       canvas.translate(72, 25);
       canvas.scale(-.40, .40);
-      _eye(canvas);
+      _eye(canvas, right: true);
       canvas.restore();
       final mouth = Path()
         ..moveTo(40, 53)
@@ -136,7 +141,7 @@ class _MakeupStylePainter extends CustomPainter {
     canvas.restore();
   }
 
-  void _eye(Canvas canvas) {
+  void _eye(Canvas canvas, {bool right = false}) {
     final shadowCenter = const Offset(25, 2);
     canvas.drawOval(
       const Rect.fromLTWH(-1, -10, 52, 26),
@@ -183,54 +188,30 @@ class _MakeupStylePainter extends CustomPainter {
         ..quadraticBezierTo(25, -11, 50, 12),
       ink,
     );
-    if (lashStyle < 0) return;
-    final lower = lashStyle == 5;
-    final count = switch (lashStyle) {
-      1 => 16,
-      2 => 11,
-      3 => 20,
-      4 => 15,
-      5 => 14,
-      6 => 11,
-      7 => 10,
-      8 => 14,
-      9 => 17,
-      _ => 13,
-    };
-    for (var index = 0; index < count; index++) {
-      final t = .07 + (lashStyle == 7 ? .44 : .88) * index / (count - 1);
-      final base = Offset(50 * t, 12 + (lower ? 30 : -46) * t * (1 - t));
-      final length = switch (lashStyle) {
-        1 => 4 + (1 - t) * 12,
-        2 => (index.isEven ? 13.0 : 5.0) * math.sin(math.pi * t),
-        3 => 7 + 8 * math.sin(math.pi * t),
-        4 => 4 + 13 * math.sin(math.pi * t),
-        5 => 3 + 5 * math.sin(math.pi * t),
-        6 => 4 + 11 * math.sin(math.pi * t),
-        7 => 5 + (1 - t) * 8,
-        8 => (index % 3 == 0 ? 15.0 : 7.0) * math.sin(math.pi * t),
-        9 => 3.5 + 4 * math.sin(math.pi * t),
-        _ => 3 + 6 * math.sin(math.pi * t),
-      };
-      final lean = (t - .56) * length;
-      final rise = lower ? length : -length;
-      canvas.drawPath(
-        Path()
-          ..moveTo(base.dx, base.dy)
-          ..quadraticBezierTo(
-            base.dx + lean * .2,
-            base.dy + rise * .78,
-            base.dx + lean,
-            base.dy + rise,
-          ),
-        ink,
-      );
-    }
+    final style = right ? rightLashStyle : lashStyle;
+    if (style < 0) return;
+    // This eye is drawn in screen-left orientation. The face icon reflects
+    // the entire right one above, including the temple-facing lash sweep.
+    paintLashLine(
+      canvas,
+      [
+        for (final t in const [0.0, .25, .5, .75, 1.0])
+          Offset(50 * t, 12 + (style == 5 ? 30 : -46) * t * (1 - t)),
+      ],
+      right: false,
+      swatch: true,
+      effect: MakeupLayer(
+        color: const Color(0xff372328),
+        amount: 1,
+        style: style,
+      ),
+    );
   }
 
   @override
   bool shouldRepaint(_MakeupStylePainter oldDelegate) =>
       oldDelegate.lashStyle != lashStyle ||
+      oldDelegate.rightLashStyle != rightLashStyle ||
       oldDelegate.lashesOnly != lashesOnly ||
       oldDelegate.shadow != shadow ||
       oldDelegate.cheek != cheek ||

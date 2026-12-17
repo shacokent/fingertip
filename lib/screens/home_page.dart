@@ -10,6 +10,7 @@ import 'live_makeup_page.dart';
 import 'nail_home_page.dart';
 import 'photo_makeup_page.dart';
 import 'works_page.dart';
+import 'lash_guide_page.dart';
 
 /// No camera, face or hand session is started until the user chooses a source.
 class HomePage extends StatefulWidget {
@@ -22,7 +23,7 @@ class HomePage extends StatefulWidget {
 }
 
 class _HomePageState extends State<HomePage> {
-  String _version = '0.20.0';
+  String _version = '0.21.0';
   bool _opening = false;
 
   @override
@@ -74,7 +75,9 @@ class _HomePageState extends State<HomePage> {
               MaterialPageRoute(builder: (_) => const CameraPage()),
             )
           : await _gallery(nails);
-      if (!mounted || path == null || ModalRoute.of(context)?.isCurrent != true) {
+      if (!mounted ||
+          path == null ||
+          ModalRoute.of(context)?.isCurrent != true) {
         return;
       }
       await nav.push<void>(
@@ -128,19 +131,42 @@ class _HomePageState extends State<HomePage> {
                     const SizedBox(height: 14),
                     _module(nails: false, compact: compact),
                     const SizedBox(height: 8),
-                    TextButton.icon(
-                      key: const ValueKey('home-works'),
-                      onPressed: () {
-                        if (!_opening) {
-                          Navigator.of(context).push<void>(
-                            MaterialPageRoute(
-                              builder: (_) => const WorksPage(),
-                            ),
-                          );
-                        }
-                      },
-                      icon: const Icon(Icons.collections_outlined, size: 19),
-                      label: const Text('我的作品'),
+                    Wrap(
+                      alignment: WrapAlignment.center,
+                      spacing: 20,
+                      children: [
+                        TextButton.icon(
+                          key: const ValueKey('home-works'),
+                          onPressed: () {
+                            if (!_opening) {
+                              Navigator.of(context).push<void>(
+                                MaterialPageRoute(
+                                  builder: (_) => const WorksPage(),
+                                ),
+                              );
+                            }
+                          },
+                          icon: const Icon(
+                            Icons.collections_outlined,
+                            size: 19,
+                          ),
+                          label: const Text('我的作品'),
+                        ),
+                        TextButton.icon(
+                          key: const ValueKey('home-lash-guide'),
+                          onPressed: () {
+                            if (!_opening) {
+                              Navigator.of(context).push<int>(
+                                MaterialPageRoute(
+                                  builder: (_) => const LashGuidePage(),
+                                ),
+                              );
+                            }
+                          },
+                          icon: const Icon(Icons.menu_book_outlined, size: 19),
+                          label: const Text('美睫教学'),
+                        ),
+                      ],
                     ),
                     SizedBox(height: compact ? 6 : 20),
                     const Divider(height: 1, color: Color(0xFFECE6E4)),

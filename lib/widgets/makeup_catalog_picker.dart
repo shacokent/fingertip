@@ -3,14 +3,17 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../services/makeup_recipes.dart';
+import '../screens/lash_guide_page.dart';
 import '../services/photo_makeup.dart';
 import 'makeup_style_illustration.dart';
+import 'reveal_selection.dart';
 
 enum _Section {
   looks('妆造', []),
   lashes('美睫', [MakeupPart.lashes]),
   eyes('眼妆', [MakeupPart.shadow, MakeupPart.liner, MakeupPart.brows]),
   lips('唇妆', [MakeupPart.lipstick]),
+  applied('已用', []),
   skin('底妆', [MakeupPart.foundation, MakeupPart.concealer, MakeupPart.powder]),
   cheeks('面部', [MakeupPart.blush, MakeupPart.contour, MakeupPart.highlight]),
   shape('眼形', [MakeupPart.eyeCorner, MakeupPart.doubleLid]);
@@ -37,6 +40,8 @@ class MakeupControls extends StatefulWidget {
     this.onTogglePoints,
     this.onResetPoints,
     this.recipes,
+    this.onLashStudio,
+    this.initialLashRight,
   });
 
   final bool enabled;
@@ -49,6 +54,8 @@ class MakeupControls extends StatefulWidget {
   final bool editingPoints;
   final VoidCallback? onTogglePoints, onResetPoints;
   final MakeupRecipes? recipes;
+  final Future<bool?> Function(bool right)? onLashStudio;
+  final bool? initialLashRight;
 
   @override
   State<MakeupControls> createState() => _MakeupControlsState();
@@ -73,10 +80,23 @@ class _MakeupControlsState extends State<MakeupControls> {
   // The personal shelf has no built-in category.
   MakeupLookGroup? _group = MakeupLookGroup.daily;
   int _shelfRevision = 0;
+  bool? _eye;
+  final Map<(MakeupPart, bool?), MakeupLayer> _muted = {};
+  MakeupLayer get _effect => _part == MakeupPart.lashes
+      ? widget.design.lash(_eye == true)
+      : widget.design.layer(_part);
+  bool get _mixed =>
+      _part == MakeupPart.lashes &&
+      _eye == null &&
+      widget.design.hasSplitLashes;
 
   @override
   void initState() {
     super.initState();
+    if (widget.initialLashRight != null) {
+      _section = _Section.lashes;
+      _eye = widget.initialLashRight;
+    }
     _followSelection();
   }
 
@@ -84,6 +104,16 @@ class _MakeupControlsState extends State<MakeupControls> {
   void didUpdateWidget(MakeupControls oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.recipe != widget.recipe) _followSelection();
+    if (widget.recipe != oldWidget.recipe &&
+        (widget.recipe?.id != null || widget.recipe?.preset != null)) {
+      _muted.clear();
+    }
+    _muted.removeWhere((key, _) {
+      final current = key.$2 == null
+          ? widget.design.layer(key.$1)
+          : widget.design.lash(key.$2!);
+      return current.amount > 0;
+    });
   }
 
   void _followSelection() {
@@ -172,16 +202,23 @@ class _MakeupControlsState extends State<MakeupControls> {
     if (section == _section) return;
     setState(() {
       _section = section;
+      if (section == _Section.lashes &&
+          widget.design.hasSplitLashes &&
+          _eye == null) {
+        _eye = widget.design.lash(false).amount <= 0;
+      }
       if (section.parts.isNotEmpty) {
         _part = section == _Section.shape && widget.photo == null
             ? MakeupPart.doubleLid
             : section.parts.first;
       }
     });
-    widget.onPartChanged?.call(section == _Section.looks ? null : _part);
+    widget.onPartChanged?.call(section.parts.isEmpty ? null : _part);
   }
 
   void _select(MakeupRecipe? recipe) {
+    _muted.clear();
+    _eye = null;
     final layers = recipe?.design ?? const MakeupDesign();
     widget.onChanged(widget.design.replaceLayers(layers), recipe);
     if (widget.photo == null && layers.layer(MakeupPart.eyeCorner).amount > 0) {
@@ -190,7 +227,9 @@ class _MakeupControlsState extends State<MakeupControls> {
   }
 
   void _setLayer(MakeupLayer layer) {
-    final next = widget.design.setLayer(_part, layer);
+    final next = _part == MakeupPart.lashes && _eye != null
+        ? widget.design.setLash(_eye!, layer)
+        : widget.design.setLayer(_part, layer);
     widget.onChanged(next, next.hasPigment ? MakeupRecipe.mix(next) : null);
   }
 
@@ -201,7 +240,11 @@ class _MakeupControlsState extends State<MakeupControls> {
       final items = Padding(
         key: ValueKey((_section, _part)),
         padding: const EdgeInsets.symmetric(vertical: 2),
-        child: _section == _Section.looks ? _looks() : _parts(),
+        child: switch (_section) {
+          _Section.looks => _looks(),
+          _Section.applied => _applied(),
+          _ => _parts(),
+        },
       );
       final footer = _intensity();
       // The preview keeps the same frame through browsing, selection and
@@ -330,7 +373,7 @@ class _MakeupControlsState extends State<MakeupControls> {
 
   Widget _lookCard(MakeupRecipe recipe) {
     final design = recipe.design;
-    final lash = design.layer(MakeupPart.lashes);
+    final lash = design.lash(false), other = design.lash(true);
     Color pigment(MakeupPart part) {
       final layer = design.layer(part);
       return layer.color.withValues(alpha: layer.amount);
@@ -343,6 +386,7 @@ class _MakeupControlsState extends State<MakeupControls> {
           : recipe.preset == widget.recipe?.preset,
       MakeupStyleIllustration(
         lashStyle: lash.amount > 0 ? lash.style : -1,
+        rightLashStyle: other.amount > 0 ? other.style : -1,
         shadow: pigment(MakeupPart.shadow),
         cheek: pigment(MakeupPart.blush),
         lip: pigment(MakeupPart.lipstick),
@@ -361,32 +405,35 @@ class _MakeupControlsState extends State<MakeupControls> {
     VoidCallback? delete,
   }) {
     final colors = Theme.of(context).colorScheme;
-    final card = Semantics(
-      button: true,
+    final card = RevealSelection(
       selected: selected,
-      child: InkWell(
-        onTap: _enabled ? onTap : null,
-        child: SizedBox(
-          width: delete == null ? 76 : 108,
-          child: Padding(
-            padding: const EdgeInsets.all(4),
-            child: Column(
-              children: [
-                SizedBox(
-                  height: 44,
-                  width: double.infinity,
-                  child: illustration,
-                ),
-                Text(
-                  label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: selected ? colors.primary : colors.onSurface,
+      child: Semantics(
+        button: true,
+        selected: selected,
+        child: InkWell(
+          onTap: _enabled ? onTap : null,
+          child: SizedBox(
+            width: delete == null ? 76 : 108,
+            child: Padding(
+              padding: const EdgeInsets.all(4),
+              child: Column(
+                children: [
+                  SizedBox(
+                    height: 44,
+                    width: double.infinity,
+                    child: illustration,
                   ),
-                ),
-              ],
+                  Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: selected ? colors.primary : colors.onSurface,
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
         ),
@@ -418,8 +465,241 @@ class _MakeupControlsState extends State<MakeupControls> {
     );
   }
 
+  Future<void> _openStudio() async {
+    final side = await widget.onLashStudio?.call(
+      _eye ??
+          (widget.design.lash(false).amount == 0 &&
+              widget.design.lash(true).amount > 0),
+    );
+    if (mounted && side != null) setState(() => _eye = side);
+  }
+
+  Future<void> _openGuide() async {
+    final item = await Navigator.of(context).push<int>(
+      MaterialPageRoute(
+        builder: (_) => LashGuidePage(
+          initialStyle: _effect.style,
+          initialRight: _eye ?? false,
+          allowApply: true,
+        ),
+      ),
+    );
+    if (!mounted || item == null || !_enabled) return;
+    _setLayer(
+      _effect.copyWith(
+        style: item,
+        amount: _effect.amount > 0 ? _effect.amount : .60,
+      ),
+    );
+  }
+
+  Widget _lashScope() {
+    final effect = _effect;
+    return _catalogStrip([
+      for (final (side, title) in <(bool?, String)>[
+        (null, '双眼'),
+        (false, '画面左'),
+        (true, '画面右'),
+      ])
+        _choice(
+          title,
+          _eye == side,
+          _enabled ? () => setState(() => _eye = side) : null,
+        ),
+      const SizedBox(width: 6),
+      for (final (i, c) in MakeupPart.lashes.palette.indexed)
+        Tooltip(
+          message: MakeupPart.lashes.shadeName(i),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(22),
+            onTap: !_enabled
+                ? null
+                : () => _setLayer(
+                    effect.copyWith(
+                      color: c,
+                      amount: effect.amount > 0 ? effect.amount : .58,
+                    ),
+                  ),
+            child: SizedBox(
+              width: 35,
+              height: 42,
+              child: Center(
+                child: CircleAvatar(
+                  radius: 13,
+                  backgroundColor: c,
+                  child: !_mixed && effect.color == c && effect.amount > 0
+                      ? const Icon(
+                          Icons.check_rounded,
+                          color: Colors.white,
+                          size: 17,
+                        )
+                      : null,
+                ),
+              ),
+            ),
+          ),
+        ),
+      if (widget.photo != null)
+        IconButton(
+          tooltip: '查看这款的嫁接图解',
+          icon: const Icon(Icons.menu_book_outlined, size: 20),
+          visualDensity: VisualDensity.compact,
+          onPressed: _enabled ? _openGuide : null,
+        ),
+    ], gap: 0);
+  }
+
+  // Muting keeps the original pigment only in this panel. Save, share and
+  // preview always receive exactly the layers currently visible to the user.
+  Widget _applied() {
+    final design = widget.design;
+    final items = <(MakeupPart, bool?)>[
+      for (final p in MakeupPart.values)
+        if (p == MakeupPart.lashes) ...[
+          (p, false),
+          (p, true),
+        ] else if (p != MakeupPart.eyeCorner || widget.photo != null)
+          (p, null),
+    ];
+    final cards = <Widget>[];
+    for (final key in items) {
+      final (part, right) = key;
+      final current = right == null ? design.layer(part) : design.lash(right);
+      final hidden = current.amount <= 0;
+      final layer = hidden ? _muted[key] : current;
+      if (layer == null) continue;
+      final name = right == null
+          ? part.label
+          : right
+          ? '右侧美睫'
+          : '左侧美睫';
+      final palette = part.palette.indexOf(layer.color);
+      final label = right != null
+          ? part.styleNames[layer.style]
+          : palette >= 0
+          ? part.shadeName(palette)
+          : part.label;
+      void toggle() {
+        final value = hidden ? layer : layer.copyWith(amount: 0);
+        if (hidden) {
+          _muted.remove(key);
+        } else {
+          _muted[key] = layer;
+        }
+        final next = right == null
+            ? design.setLayer(part, value)
+            : design.setLash(right, value);
+        widget.onChanged(next, next.hasPigment ? MakeupRecipe.mix(next) : null);
+      }
+
+      void edit() {
+        setState(() {
+          _section = _Section.values.firstWhere((e) => e.parts.contains(part));
+          _part = part;
+          if (right != null) _eye = right;
+        });
+        widget.onPartChanged?.call(part);
+      }
+
+      cards.add(
+        Material(
+          color: Colors.white,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+            side: const BorderSide(color: Color(0xffeee4e3)),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: SizedBox(
+            width: 113,
+            child: Column(
+              children: [
+                InkWell(
+                  key: ValueKey('used-edit-$name'),
+                  onTap: _enabled ? edit : null,
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(6, 8, 6, 4),
+                    child: Column(
+                      children: [
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            CircleAvatar(
+                              backgroundColor: layer.color,
+                              radius: 8,
+                            ),
+                            const SizedBox(width: 6),
+                            Flexible(
+                              child: Text(
+                                name,
+                                style: const TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                            const Icon(Icons.chevron_right, size: 15),
+                          ],
+                        ),
+                        Text(
+                          label,
+                          style: Theme.of(context).textTheme.bodySmall,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                const Divider(height: 1),
+                TextButton.icon(
+                  key: ValueKey('used-toggle-$name'),
+                  onPressed: _enabled ? toggle : null,
+                  style: TextButton.styleFrom(
+                    minimumSize: const Size(98, 40),
+                    padding: EdgeInsets.zero,
+                  ),
+                  icon: Icon(
+                    hidden
+                        ? Icons.visibility_off_outlined
+                        : Icons.visibility_outlined,
+                    size: 17,
+                  ),
+                  label: Text(
+                    hidden ? '恢复' : '${(layer.amount * 100).round()}%',
+                    style: const TextStyle(fontSize: 13),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+    if (cards.isEmpty) {
+      return const Padding(
+        padding: EdgeInsets.all(22),
+        child: Text('还没有上妆，先选一套妆容或单品。', textAlign: TextAlign.center),
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 5, 12, 8),
+          child: Text(
+            '点名称编辑，点眼睛单独开关该部位。',
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+        ),
+        _catalogStrip(cards),
+      ],
+    );
+  }
+
   Widget _parts() {
-    final effect = widget.design.layer(_part);
+    final effect = _effect;
     final styles = _part.styleNames;
     final shape = _section == _Section.shape;
     final showParts =
@@ -462,17 +742,19 @@ class _MakeupControlsState extends State<MakeupControls> {
                   !_enabled ? null : () => chooseStyle(index),
                 ),
           ], gap: 2),
-        if (_part == MakeupPart.lashes)
+        if (_part == MakeupPart.lashes) ...[
+          _lashScope(),
           _catalogStrip([
             for (final (index, label) in styles.indexed)
               _card(
                 label,
-                effect.amount > 0 && effect.style == index,
+                !_mixed && effect.amount > 0 && effect.style == index,
                 MakeupStyleIllustration(lashStyle: index, lashesOnly: true),
                 () => chooseStyle(index),
               ),
           ]),
-        if (!shape && _part.palette.length > 1)
+        ],
+        if (!shape && _part != MakeupPart.lashes && _part.palette.length > 1)
           MakeupShadePicker(
             part: _part,
             selectedColor: effect.amount > 0 ? effect.color : null,
@@ -490,7 +772,9 @@ class _MakeupControlsState extends State<MakeupControls> {
   }
 
   Widget _intensity() {
+    if (_section == _Section.applied) return const SizedBox.shrink();
     final whole = _section == _Section.looks;
+    final lashes = _section == _Section.lashes;
     final recipe = widget.recipe;
     if (whole && recipe == null) {
       return Padding(
@@ -501,15 +785,18 @@ class _MakeupControlsState extends State<MakeupControls> {
         ),
       );
     }
-    final layer = widget.design.layer(_part);
+    final layer = _effect;
     final value = whole ? recipe!.strengthIn(widget.design) : layer.amount;
     final photo = widget.photo;
     final points =
         !whole &&
+        !lashes &&
         photo != null &&
         makeupPoints(photo, widget.design, _part).isNotEmpty;
     final label = whole
         ? '整妆浓淡'
+        : lashes
+        ? '浓淡'
         : _section == _Section.shape
         ? '幅度'
         : '薄厚';
@@ -553,9 +840,28 @@ class _MakeupControlsState extends State<MakeupControls> {
             child: FittedBox(
               fit: BoxFit.scaleDown,
               alignment: Alignment.centerRight,
-              child: Text('${(value * 100).round()}%'),
+              child: Text(_mixed ? '各异' : '${(value * 100).round()}%'),
             ),
           ),
+          if (lashes)
+            TextButton(
+              key: const ValueKey('open-lash-studio'),
+              style: TextButton.styleFrom(
+                padding: const EdgeInsets.symmetric(horizontal: 6),
+                minimumSize: const Size(59, 40),
+                backgroundColor: const Color(0xfff6e4e7),
+              ),
+              onPressed: _enabled && widget.onLashStudio != null
+                  ? _openStudio
+                  : null,
+              child: Text(
+                widget.photo == null ? '拍照精修' : '单眼精修',
+                style: const TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
           if (points)
             Tooltip(
               message: widget.editingPoints ? '完成调点' : '多点微调',
@@ -578,7 +884,7 @@ class _MakeupControlsState extends State<MakeupControls> {
             IconButton(
               tooltip: '卸除${_part.label}',
               icon: const Icon(Icons.remove_circle_outline, size: 19),
-              onPressed: _enabled && layer.amount > 0
+              onPressed: _enabled && (layer.amount > 0 || _mixed)
                   ? () => _setLayer(layer.copyWith(amount: 0))
                   : null,
             ),
@@ -611,39 +917,45 @@ Widget _choice(
   bool primary = false,
 }) {
   const accent = Color(0xff803e50);
-  return Semantics(
-    button: true,
+  return RevealSelection(
     selected: selected,
-    enabled: onTap != null,
-    child: InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(16),
-      child: Container(
-        constraints: BoxConstraints(minWidth: 44, minHeight: primary ? 44 : 40),
-        alignment: Alignment.center,
+    child: Semantics(
+      button: true,
+      selected: selected,
+      enabled: onTap != null,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(16),
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
-          decoration: primary
-              ? BoxDecoration(
-                  border: Border(
-                    bottom: BorderSide(
-                      color: selected ? accent : Colors.transparent,
-                      width: 2,
+          constraints: BoxConstraints(
+            minWidth: 44,
+            minHeight: primary ? 44 : 40,
+          ),
+          alignment: Alignment.center,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+            decoration: primary
+                ? BoxDecoration(
+                    border: Border(
+                      bottom: BorderSide(
+                        color: selected ? accent : Colors.transparent,
+                        width: 2,
+                      ),
                     ),
+                  )
+                : BoxDecoration(
+                    color: selected ? const Color(0xfff6e4e7) : null,
+                    borderRadius: BorderRadius.circular(16),
                   ),
-                )
-              : BoxDecoration(
-                  color: selected ? const Color(0xfff6e4e7) : null,
-                  borderRadius: BorderRadius.circular(16),
-                ),
-          child: Text(
-            label,
-            style: TextStyle(
-              fontSize: primary ? 15 : 13,
-              color: selected ? accent : const Color(0xff625459),
-              fontWeight: selected || primary
-                  ? FontWeight.w600
-                  : FontWeight.w400,
+            child: Text(
+              label,
+              style: TextStyle(
+                fontSize: primary ? 15 : 13,
+                color: selected ? accent : const Color(0xff625459),
+                fontWeight: selected || primary
+                    ? FontWeight.w600
+                    : FontWeight.w400,
+              ),
             ),
           ),
         ),
@@ -788,11 +1100,14 @@ class _MakeupShadePickerState extends State<MakeupShadePicker> {
           ], key: ValueKey(widget.part)),
         _catalogStrip([
           for (final index in indices)
-            MakeupShadeSwatch(
-              color: palette[index],
-              label: widget.part.shadeName(index),
+            RevealSelection(
               selected: palette[index] == widget.selectedColor,
-              onTap: onSelect == null ? null : () => onSelect(palette[index]),
+              child: MakeupShadeSwatch(
+                color: palette[index],
+                label: widget.part.shadeName(index),
+                selected: palette[index] == widget.selectedColor,
+                onTap: onSelect == null ? null : () => onSelect(palette[index]),
+              ),
             ),
         ], key: ValueKey((widget.part, _family))),
       ],

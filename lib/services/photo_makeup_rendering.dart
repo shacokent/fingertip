@@ -130,16 +130,20 @@ List<Offset> _controls(
         if (eye.brow.length >= 4)
           ..._sample([...eye.brow, eye.brow.first], 7).take(6),
     ],
-    MakeupPart.lashes ||
-    MakeupPart.liner ||
-    MakeupPart.shadow ||
-    MakeupPart.doubleLid => [
+    MakeupPart.lashes => [
       for (final eye in eyes)
-        ..._sample(
-          eye.arc(lower: part == MakeupPart.lashes && style == 5),
-          5,
-          aspect: photo.aspect,
-        ).asMap().entries.map((entry) {
+        if (design.lash(eye.onRight).style == 5)
+          ..._sample(eye.arc(lower: true), 5, aspect: photo.aspect)
+        else if (photo is MakeupPhoto && photo._upperLashes.length == 10)
+          ...photo._upperLashes.skip(eye.onRight ? 5 : 0).take(5)
+        else
+          ..._sample(eye.arc(), 5, aspect: photo.aspect),
+    ],
+    MakeupPart.liner || MakeupPart.shadow || MakeupPart.doubleLid => [
+      for (final eye in eyes)
+        ..._sample(eye.arc(), 5, aspect: photo.aspect).asMap().entries.map((
+          entry,
+        ) {
           final t = math.sin(math.pi * entry.key / 4);
           final offset = switch (part) {
             MakeupPart.shadow => .12,
@@ -184,7 +188,7 @@ List<Offset> _adjustedPoints(
   if (offsets == null) return points;
   return [
     for (var i = 0; i < points.length; i++)
-      points[i] + (offsets[i] ?? Offset.zero),
+      points[i] + (offsets[design._pointKey(part, i)] ?? Offset.zero),
   ];
 }
 
@@ -309,106 +313,347 @@ void _warpEye(
   shader.dispose();
 }
 
-void _drawLashes(
+// Six-point Vision contours can cut across the edge of a curved lid. Inspect
+// two small patches once at photo import, never during dragging or live
+// preview. Only an edge darker than adjacent skin across several neighbours
+// can pull an upper lash root down. Flat, dark and closed eyes keep the fit.
+Future<List<Offset>> _fitSparseLashes(
+  ui.Image image,
+  MakeupFaceGeometry face,
+) async {
+  final eyes = _eyes(face);
+  if (eyes.length != 2 || eyes.any((e) => e.width * image.width < 35)) {
+    return const [];
+  }
+  const tile = 144, span = 108.0;
+  final dimensions = Offset(image.width.toDouble(), image.height.toDouble());
+  Offset pixel(Offset p) => Offset(p.dx * dimensions.dx, p.dy * dimensions.dy);
+  final recorder = ui.PictureRecorder();
+  final c = Canvas(recorder);
+  for (final (i, eye) in eyes.indexed) {
+    final center = pixel(eye.center);
+    c.save();
+    c.translate(i * tile + tile * .5, tile * .5);
+    c.clipRect(const Rect.fromLTWH(-72, -72, 144, 144));
+    c.scale(span / (eye.width * image.width));
+    c.rotate(-eye.axis.direction);
+    c.translate(-center.dx, -center.dy);
+    c.drawImage(image, Offset.zero, Paint()..filterQuality = FilterQuality.low);
+    c.restore();
+  }
+  final picture = recorder.endRecording();
+  ui.Image? patches;
+  try {
+    patches = await picture.toImage(tile * 2, tile);
+    final data = await patches.toByteData(format: ui.ImageByteFormat.rawRgba);
+    if (data == null) return const [];
+    double green(Offset p, int offset) {
+      final row = p.dy.round() + offset;
+      if (row < 0 || row >= tile) return double.nan;
+      final i = p.dx.round() + row * (tile * 2);
+      final j = i * 4;
+      if (j < 0 || j + 3 >= data.lengthInBytes || data.getUint8(j + 3) != 255) {
+        return double.nan;
+      }
+      return data.getUint8(j + 1).toDouble();
+    }
+
+    final output = <Offset>[];
+    for (final (i, eye) in eyes.indexed) {
+      final line = _sample(eye.arc(), 5, aspect: face.aspect);
+      final pixelScale = span / (eye.width * image.width);
+      final down = Offset(-eye.axis.dy, eye.axis.dx);
+      Offset local(Offset n) {
+        final p = (pixel(n) - pixel(eye.center)) * pixelScale;
+        return Offset(
+          i * tile + 72 + p.dx * eye.axis.dx + p.dy * eye.axis.dy,
+          72 + p.dx * down.dx + p.dy * down.dy,
+        );
+      }
+
+      for (var k = 0; k < 5; k++) {
+        final positions = [
+          for (int d = -3; d <= 3; d++)
+            if (k * 12 + d >= 0 && k * 12 + d <= 48)
+              local(_lashRoot(line, (k * 12 + d) / 48).$1),
+        ];
+        var best = 0, score = 17.0;
+        // Bound movement to 7.4% of the eye width. The lid rim darkens
+        // abruptly, unlike the slow changes from a crease or eyeshadow.
+        if (eye.openness > .48) {
+          for (var y = 0; y <= 8; y++) {
+            double confidence = 0;
+            for (final p in positions) {
+              final upper = green(p, y - 4);
+              final lower = green(p, y);
+              if (upper > 35 && upper < 245 && lower.isFinite) {
+                confidence += (upper - lower).clamp(0.0, 75.0);
+              }
+            }
+            confidence = confidence / positions.length - y * 1.35;
+            if (confidence > score) {
+              score = confidence;
+              best = y;
+            }
+          }
+        }
+        output.add(
+          line[k] +
+              Offset(down.dx, down.dy * face.aspect) *
+                  (best * eye.width / span),
+        );
+      }
+    }
+    return output;
+  } catch (_) {
+    return const [];
+  } finally {
+    patches?.dispose();
+    picture.dispose();
+  }
+}
+
+// Evaluate the same spline as _curve directly. Subpixel paths flattened by
+// PathMetrics yield discontinuous tangents on small eyes in a live preview.
+(Offset, Offset) _lashRoot(List<Offset> points, double position) {
+  final f = position * 4;
+  final segment = f.floor().clamp(0, 3);
+  final t = f - segment;
+  final s = 1 - t;
+  final a = points[segment], b = points[segment + 1];
+  final u = a + (b - points[math.max(0, segment - 1)]) / 6;
+  final v = b - (points[math.min(4, segment + 2)] - a) / 6;
+  final root =
+      a * (s * s * s) +
+      u * (3 * t * s * s) +
+      v * (3 * t * t * s) +
+      b * (t * t * t);
+  final tangent = _unit(
+    (u - a) * (s * s) + (v - u) * (2 * s * t) + (b - v) * (t * t),
+  );
+  return (root, tangent);
+}
+
+/// Render a five-point lid in display coordinates. Positions run left to
+/// right on screen. The style map always runs from the nose to the temple.
+/// Photo, live preview and swatches use this same deterministic strand layout.
+void paintLashLine(
   Canvas canvas,
-  List<Offset> controls,
-  double width,
-  _Eye eye,
-  MakeupLayer effect,
-) {
-  final onRight = eye.onRight;
-  final lower = effect.style == 5;
-  final count = switch (effect.style) {
-    2 => 13,
-    3 => 31,
-    5 => 16,
-    6 => 18,
-    7 => 24,
-    8 => 19,
-    9 => 26,
-    _ => 22,
+  List<Offset> controls, {
+  required bool right,
+  required MakeupLayer effect,
+  double openness = 1,
+  Offset? faceAxis,
+  double? eyeWidth,
+  bool swatch = false,
+}) {
+  if (controls.length != 5 || effect.amount <= 0) return;
+  final baseline = controls.last - controls.first;
+  final width = eyeWidth ?? baseline.distance;
+  if (width < 1 || !width.isFinite) return;
+  final axis = faceAxis ?? _unit(baseline);
+  final style = effect.style;
+  final map = LashMapSpec.forStyle(style);
+  final zones = map.lengths;
+  final lower = style == 5;
+  final side = right ? 1.0 : -1.0;
+  // Keep the shafts attached to the lid during closure. Lift and visibility
+  // change separately so that a partial blink doesn't erase a whole strip.
+  final lift = lower ? 1.0 : .23 + .77 * openness;
+  final curl = effect.curl;
+  final curlFactor = switch (map.curl) {
+    'J' => .75,
+    'B' => .81,
+    'CC' => 1.1,
+    'D' => 1.17,
+    _ => 1.0,
   };
-  final metrics = _curve(controls).computeMetrics().iterator;
-  if (!metrics.moveNext()) return;
-  final curve = metrics.current;
-  final outerDirection = onRight ? 1.0 : -1.0;
-  // Tuck the upper lash fan down on a blink. Anchor each strand's variation
-  // to its position on the lid, never to the current frame or screen pixels.
-  final lift = lower ? 1.0 : .30 + .70 * eye.openness;
+  final density = effect.amount.clamp(0.0, 1.0);
+  final scale =
+      width *
+      lift *
+      effect.length *
+      curlFactor *
+      (.47 + .53 * curl) *
+      (.78 + .22 * density) *
+      (swatch ? .0295 : .026);
+  final (count, weight) = switch (style) {
+    0 => (32, .007),
+    1 => (30, .008),
+    2 => (20, .010),
+    3 => (25, .008),
+    4 => (30, .0075),
+    5 => (22, .006),
+    6 => (26, .006),
+    7 => (36, .008),
+    8 => (18, .0085),
+    9 => (31, .006),
+    10 => (32, .0075),
+    11 => (17, .0065),
+    12 => (32, .0075),
+    _ => (15, .008),
+  };
+  final radius = width * weight * (.68 + .32 * density) * (swatch ? 1.55 : 1.0);
+  final alpha = density * (lower ? .7 : .9) * (.46 + .54 * lift);
   final paint = Paint();
-  for (var i = 1; i < count - 1; i++) {
-    final index = onRight ? i : count - i - 1;
-    final phase = math.sin(index * 2.4);
-    final t = (i + phase * outerDirection * .19) / (count - 1);
-    final location = curve.getTangentForOffset(curve.length * t);
-    if (location == null) continue;
-    final towardOuter = onRight ? t : 1 - t;
-    if (effect.style == 7 && towardOuter < .48) continue;
-    final mid = math.sin(t * math.pi);
-    final length =
-        width *
-        lift *
-        (.79 + .12 * phase + .09 * math.cos(index * .91)) *
-        (.52 + .48 * _fade(towardOuter, 0, .32)) *
-        (.55 + .45 * effect.amount) *
-        switch (effect.style) {
-          1 => .07 + .28 * math.pow(towardOuter, 1.5),
-          2 => .10 + .19 * mid * (index.isEven ? 1 : .44),
-          3 => .13 + .25 * mid,
-          4 => .08 + .31 * mid * mid,
-          5 => .07 + .09 * mid,
-          6 => .11 + .25 * mid * (index % 3 == 0 ? .78 : 1),
-          7 => .08 + .25 * math.pow(towardOuter, 1.6),
-          8 => .11 + .25 * mid * (index % 3 == 1 ? 1 : .56),
-          9 => .07 + .09 * mid,
-          _ => .09 + .15 * mid,
-        };
-    final root = location.position;
-    final tangent = location.vector;
-    final lashDirection = Offset(tangent.dy, -tangent.dx) * (lower ? -1 : 1);
-    final swept =
-        (t - .5) * .48 + outerDirection * (.24 + .11 * math.sin(index * 1.53));
-    final tip = root + (tangent * swept + lashDirection) * length;
+  final path = Path();
+
+  // A tapered curved ribbon. The centreline leaves the lash bed with a
+  // short root, bending outward toward a fine, slightly lifted tip.
+  void strand(
+    Offset root,
+    Offset tangent,
+    Offset normal,
+    double length,
+    double lean,
+    double thickness,
+    double opacity,
+  ) {
+    if (length <= 0 || opacity <= 0) return;
+    final vector = normal + tangent * lean;
+    final tip = root + vector * length;
+    final bend = .13 - .21 * (curl - 1);
     final middle =
-        root + (tangent * swept * .19 + lashDirection * .58) * length;
-    final thickness =
-        width *
-        switch (effect.style) {
-          3 => .018,
-          2 || 8 => .014,
-          6 => .007,
-          9 => .008,
-          _ => .010,
-        } *
-        (.44 + effect.amount * .56);
-    final normal = _unit(Offset(-(tip - root).dy, (tip - root).dx)) * thickness;
-    final path = Path()
-      ..moveTo(root.dx - normal.dx, root.dy - normal.dy)
-      ..quadraticBezierTo(
-        middle.dx - normal.dx * .58,
-        middle.dy - normal.dy * .58,
-        tip.dx,
-        tip.dy,
-      )
-      ..quadraticBezierTo(
-        middle.dx + normal.dx * .64,
-        middle.dy + normal.dy * .64,
-        root.dx + normal.dx,
-        root.dy + normal.dy,
-      )
+        root +
+        (normal * (.4 + .17 * curl) + tangent * (lean * bend - side * .035)) *
+            length;
+    final half = tangent * thickness;
+    final a = root - half, b = root + half;
+    final inner = middle - half * .63, outer = middle + half * .63;
+    path
+      ..reset()
+      ..moveTo(a.dx, a.dy)
+      ..quadraticBezierTo(inner.dx, inner.dy, tip.dx, tip.dy)
+      ..quadraticBezierTo(outer.dx, outer.dy, b.dx, b.dy)
       ..close();
-    canvas.drawPath(
-      path,
-      paint
-        ..color = effect.color.withValues(
-          alpha:
-              effect.amount *
-              (lower ? .59 : .76) *
-              (.55 + .45 * lift) *
-              (.84 + .16 * phase) *
-              (.50 + .50 * _fade(towardOuter, 0, .42)),
-        ),
-    );
+    paint.color = effect.color.withValues(alpha: opacity.clamp(0.0, 1.0));
+    canvas.drawPath(path, paint);
+  }
+
+  for (int i = 0; i < count; i++) {
+    // Index-based variation is stable across frames and device scales.
+    final phase = math.sin(2.41 * i + .73);
+    final j = math.cos(i * 1.324 + .28 * phase);
+    final scatter = math.sin(i * 5.33 + 2.2 * j + .9);
+    final u = .126 + .832 * (i + .5 + .19 * phase + .135 * scatter) / count;
+    final zone = (u * zones.length).floor();
+    if (zones[zone] == 0) continue;
+    // Interpolate across non-empty zones but never fill an intentionally
+    // bare region such as the inner half of a half-length style.
+    final q = (u * zones.length - .5).clamp(0.0, zones.length - 1.0);
+    final a = zones[q.floor()], b = zones[q.ceil()];
+    final nominal = a == 0 || b == 0
+        ? zones[zone].toDouble()
+        : a + (b - a) * (q - q.floor());
+    final (base, tangent) = _lashRoot(controls, right ? u : 1 - u);
+    // The outer lid can drop sharply at the canthus. Follow that drop at
+    // the root but ease the shaft back toward face-up before adding sweep.
+    // Otherwise the last pointed tuft combines both angles and lies flat.
+    final tail = _fade(u, .70, .93);
+    final follow = .48 - .26 * tail;
+    final along = _unit(tangent * follow + axis * (1 - follow));
+    final normal = Offset(along.dy, -along.dx) * (lower ? -1 : 1);
+    final root = base - normal * (lower ? 0.0 : width * .012);
+    final start = style == 7
+        ? .50
+        : lower
+        ? .16
+        : .115;
+    final fade =
+        (.12 + .88 * _fade(u, start, start + .205)) *
+        (1.0 - .38 * _fade(u, lower ? .73 : .87, lower ? .85 : .98));
+    final direction = switch (style) {
+      1 || 7 => .24 + .36 * u,
+      4 => .02,
+      10 => .09 + .08 * u,
+      5 || 9 => .06,
+      _ => .16,
+    };
+    final splay = (u - .50) * .52 + direction + .105 * j + .058 * scatter;
+    final lean = side * (splay * (1 - .23 * tail) + effect.sweep);
+    final rhythm = .87 + .088 * phase + .074 * j + .063 * scatter;
+    final height = scale * nominal * rhythm * (.56 + .44 * fade);
+    final opacity = alpha * fade * (.91 + .09 * phase);
+    final w = radius * (.9 + .12 * j + .12 * scatter);
+    if (!swatch && !lower) {
+      strand(
+        root - normal * w,
+        along,
+        normal,
+        height * .42,
+        lean * .61,
+        w * 1.7,
+        opacity * .29,
+      );
+    }
+    // Each family gets its own attachment pattern. The differences remain
+    // visible at 1x, while zoom reveals individual shafts within each tuft.
+    final bundle = map.bundle == LashBundle.mixed
+        ? (i.isEven ? LashBundle.spike : LashBundle.fan)
+        : map.bundle;
+    final filler = style == 2 && i.isOdd;
+    if (bundle == LashBundle.spike && !filler) {
+      final heightScale = style == 8 ? 1.0 : 1.14;
+      final h = height * heightScale;
+      for (final direction in [-1.0, 1.0]) {
+        final spread = direction * width * (style == 8 ? .008 : .013);
+        strand(
+          root + tangent * spread,
+          along,
+          normal,
+          .87 * h,
+          lean - spread / math.max(.1, h),
+          w * .72,
+          opacity * .75,
+        );
+      }
+      strand(root, along, normal, h, lean, w, opacity);
+    } else if (bundle == LashBundle.fan) {
+      final spread = style == 3 ? .105 : .22;
+      final h = height * (style == 13 ? .65 : 1.0);
+      strand(
+        root,
+        along,
+        normal,
+        h * .84,
+        lean - spread,
+        w * .70,
+        opacity * .73,
+      );
+      strand(
+        root,
+        along,
+        normal,
+        h * .91,
+        lean + spread,
+        w * .68,
+        opacity * .69,
+      );
+      strand(root, along, normal, h, lean, w, opacity);
+    } else {
+      final cross = bundle == LashBundle.cross
+          ? .18 * (i.isEven ? 1 : -1)
+          : 0.0;
+      final h =
+          height *
+          (filler
+              ? .58
+              : style == 6 && i.isEven
+              ? .68
+              : 1.0);
+      strand(root, along, normal, h, lean + cross, w, opacity);
+      if (!lower && (i.isEven || filler) && style != 9) {
+        strand(
+          root + tangent * (width * .009 * side),
+          along,
+          normal,
+          h * .67,
+          lean + .12 * side * phase,
+          w * .58,
+          opacity * .6,
+        );
+      }
+    }
   }
 }
 
@@ -461,6 +706,13 @@ void paintLiveMakeup(
     canvas.translate(photoRect.left + photoRect.right, 0);
     canvas.scale(-1, 1);
   }
+  // Mirror geometry with the camera, but keep a saved one-eye recipe on
+  // the side of the preview that was chosen by the user.
+  if (mirrored && design.hasSplitLashes) {
+    design = design
+        .setLash(false, design.lash(true))
+        .setLash(true, design.lash(false));
+  }
   _paintCosmetics(canvas, photoRect, geometry, design);
   canvas.restore();
 }
@@ -471,9 +723,14 @@ void _paintCosmetics(
   MakeupFaceGeometry photo,
   MakeupDesign design,
 ) {
-  if (MakeupPart.values.every((part) => design.layer(part).amount == 0)) return;
-  MakeupLayer pigment(MakeupPart part) {
-    final layer = design.layer(part);
+  if (design.lash(true).amount == 0 &&
+      MakeupPart.values.every((part) => design.layer(part).amount == 0)) {
+    return;
+  }
+  MakeupLayer pigment(MakeupPart part, {bool right = false}) {
+    final layer = part == MakeupPart.lashes
+        ? design.lash(right)
+        : design.layer(part);
     final tone = photo._tone;
     if (layer.amount == 0 || tone == null) return layer;
     final sample = tone.color;
@@ -615,16 +872,55 @@ void _paintCosmetics(
     MakeupPart.liner,
     MakeupPart.lashes,
   ]) {
-    final layer = pigment(part);
-    if (layer.amount == 0) continue;
+    final first = pigment(part);
+    final second = part == MakeupPart.lashes && design.hasSplitLashes
+        ? pigment(part, right: true)
+        : first;
+    if (first.amount == 0 && second.amount == 0) continue;
     final anchors = points(part);
     for (var i = 0; i < eyes.length; i++) {
       final eye = eyes[i];
+      final layer = eye.onRight ? second : first;
+      if (layer.amount == 0) continue;
       final width = eye.width * photoRect.width;
       final arc = anchors.sublist(i * 5, i * 5 + 5);
       if (width < 3) continue;
       if (part == MakeupPart.lashes) {
-        _drawLashes(canvas, arc, width, eye, layer);
+        // Match the optical softness of small source eyes once per lid. The
+        // radius uses source pixels, so zoom and export agree. A sharp high-
+        // resolution eye or a live camera feed never needs this layer.
+        final sourceWidth = photo is MakeupPhoto
+            ? eye.width * photo.image.width
+            : 0.0;
+        // Below 35 source pixels the shaft is already subpixel at the
+        // root. Further filtering there would erase the sparse styles.
+        final blur = sourceWidth > 0
+            ? width /
+                  sourceWidth *
+                  .34 *
+                  _fade(sourceWidth, 35, 50) *
+                  (1 - _fade(sourceWidth, 50, 125))
+            : 0.0;
+        if (blur > 0) {
+          final bounds = (Path()..addPolygon(arc, false)).getBounds().inflate(
+            width * 1.65,
+          );
+          canvas.saveLayer(
+            bounds,
+            Paint()
+              ..imageFilter = ui.ImageFilter.blur(sigmaX: blur, sigmaY: blur),
+          );
+        }
+        paintLashLine(
+          canvas,
+          arc,
+          right: eye.onRight,
+          effect: layer,
+          openness: eye.openness,
+          faceAxis: eye.axis,
+          eyeWidth: width,
+        );
+        if (blur > 0) canvas.restore();
       } else if (part == MakeupPart.shadow) {
         canvas.save();
         canvas.clipPath(skin);

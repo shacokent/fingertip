@@ -1,0 +1,213 @@
+import 'dart:ui' as ui;
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:offline_nail_demo/screens/lash_studio_page.dart';
+import 'package:offline_nail_demo/services/photo_makeup.dart';
+import 'package:offline_nail_demo/widgets/lash_stage.dart';
+import 'package:offline_nail_demo/widgets/makeup_catalog_picker.dart';
+
+Finder _key(String name) => find.byKey(ValueKey(name));
+Future<void> _tap(WidgetTester t, String key) async {
+  await t.ensureVisible(_key(key));
+  await t.tap(_key(key));
+  await t.pumpAndSettle();
+}
+
+MakeupPhoto _fixture() {
+  final r = ui.PictureRecorder();
+  Canvas(r).drawColor(const Color(0xffe8d5cc), BlendMode.src);
+  final pic = r.endRecording();
+  const left = [
+    Offset(.23, .40),
+    Offset(.27, .38),
+    Offset(.32, .38),
+    Offset(.38, .40),
+    Offset(.33, .43),
+    Offset(.26, .43),
+  ];
+  final p = MakeupPhoto(pic.toImageSync(480, 680), {
+    'eyeA': left.map((x) => x + const Offset(.34, .0)).toList(),
+    'eyeB': left,
+    'outline': const [
+      Offset(.13, .32),
+      Offset(.20, .20),
+      Offset(.55, .18),
+      Offset(.84, .25),
+      Offset(.85, .52),
+      Offset(.60, .66),
+      Offset(.28, .55),
+    ],
+    'outerLips': const [
+      Offset(.41, .52),
+      Offset(.45, .51),
+      Offset(.51, .51),
+      Offset(.56, .52),
+      Offset(.53, .54),
+      Offset(.46, .54),
+    ],
+  });
+  pic.dispose();
+  addTearDown(p.dispose);
+  return p;
+}
+
+MakeupDesign get _look => const MakeupDesign().setLayer(
+  MakeupPart.lashes,
+  const MakeupLayer(color: Color(0xff2b2024), amount: .68, style: 3),
+);
+
+Future<void> _open(
+  WidgetTester t, {
+  Size size = const Size(390, 812),
+  double text = 1,
+}) async {
+  t.view.physicalSize = size;
+  t.view.devicePixelRatio = 1;
+  addTearDown(t.view.resetDevicePixelRatio);
+  addTearDown(t.view.resetPhysicalSize);
+  final photo = _fixture();
+  await t.pumpWidget(
+    MaterialApp(
+      home: MediaQuery(
+        data: MediaQueryData(size: size, textScaler: TextScaler.linear(text)),
+        child: LashStudioPage(photo: photo, design: _look),
+      ),
+    ),
+  );
+  await t.pumpAndSettle();
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  testWidgets(
+    'one drag is one history step, copy keeps the opposite baseline',
+    (t) async {
+      await _open(t);
+      LashStage stage() => t.widget<LashStage>(find.byType(LashStage));
+      List<Offset> points() =>
+          makeupPoints(stage().photo, stage().design, MakeupPart.lashes);
+      final original = points();
+      await t.timedDrag(
+        find.byType(LashStage),
+        const Offset(22, -9),
+        const Duration(milliseconds: 320),
+      );
+      await t.pumpAndSettle();
+      final moved = points();
+      expect(moved[2].dx, greaterThan(original[2].dx));
+      expect(moved.skip(5), original.skip(5));
+      await _tap(t, 'lash-undo');
+      expect(points(), original);
+      await _tap(t, 'lash-redo');
+      expect(points(), moved);
+      await _tap(t, 'lash-right');
+      await _tap(t, 'lash-tab-style');
+      await _tap(t, 'lash-style-1');
+      expect(stage().design.lash(true).style, 1);
+      expect(stage().design.lash(false).style, 3);
+      await _tap(t, 'lash-copy');
+      expect(stage().design.lash(false).style, 1);
+      expect(points(), moved);
+      await _tap(t, 'lash-tab-align');
+      await _tap(t, 'lash-curve');
+      await _tap(t, 'nudge-向下');
+      expect(points().take(7), moved.take(7));
+      expect(points()[7].dy, greaterThan(moved[7].dy));
+      await _tap(t, 'lash-reset');
+      expect(points(), moved);
+      final finger = await t.startGesture(t.getCenter(_key('lash-hold')));
+      await t.pump();
+      LashEyePainter painter() =>
+          t.widget<CustomPaint>(_key('lash-canvas')).painter! as LashEyePainter;
+      expect(painter().design, isNull);
+      await finger.cancel();
+      await t.pumpAndSettle();
+      expect(painter().design, isNotNull);
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'pinch changes the eye view only, shape changes undo as a single gesture',
+    (t) async {
+      await _open(t);
+      LashStage stage() => t.widget<LashStage>(find.byType(LashStage));
+      final original = stage().design;
+      final c = t.getCenter(find.byType(LashStage));
+      final first = await t.startGesture(c - const Offset(30, 0));
+      final second = await t.startGesture(c + const Offset(30, 0));
+      for (var i = 0; i < 6; i++) {
+        await first.moveBy(const Offset(-4, 0));
+        await second.moveBy(const Offset(4, 0));
+        await t.pump();
+      }
+      await first.up();
+      await second.up();
+      await t.pumpAndSettle();
+      expect(stage().design, same(original));
+      expect(stage().viewport.value.getMaxScaleOnAxis(), greaterThan(1));
+      await _tap(t, 'lash-tab-shape');
+      await t.drag(_key('lash-slider-长度'), const Offset(56, 0));
+      await t.pumpAndSettle();
+      expect(stage().design.lash(false).length, greaterThan(1));
+      expect(stage().design.lash(true).length, 1);
+      await _tap(t, 'lash-undo');
+      expect(stage().design, same(original));
+    },
+  );
+
+  testWidgets(
+    'small and landscape studio keep tools reachable with larger text',
+    (t) async {
+      for (final size in [const Size(320, 568), const Size(688, 320)]) {
+        await _open(t, size: size, text: 1.35);
+        for (final tab in ['style', 'shape', 'align']) {
+          await _tap(t, 'lash-tab-$tab');
+          expect(t.takeException(), isNull);
+        }
+        await t.pumpWidget(const SizedBox());
+      }
+    },
+  );
+  testWidgets(
+    'single-eye quick choices, applied layers and recipe remain consistent',
+    (t) async {
+      var d = _look;
+      await t.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 370,
+              height: 232,
+              child: StatefulBuilder(
+                builder: (_, set) => MakeupControls(
+                  design: d,
+                  enabled: true,
+                  recipe: null,
+                  onChanged: (look, _) => set(() => d = look),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      for (final title in ['美睫', '画面右', '漫画束感', '已用']) {
+        await t.tap(find.text(title));
+        await t.pumpAndSettle();
+      }
+      expect(d.lash(false).style, 3);
+      expect(d.lash(true).style, 2);
+      await _tap(t, 'used-toggle-右侧美睫');
+      expect(d.lash(true).amount, 0);
+      expect(d.lash(false).amount, .68);
+      await _tap(t, 'used-toggle-右侧美睫');
+      expect(d.lash(true).amount, .68);
+      expect(d.lash(true).style, 2);
+      await _tap(t, 'used-edit-左侧美睫');
+      await t.tap(find.byTooltip('卸除美睫'));
+      await t.pumpAndSettle();
+      expect(d.lash(false).amount, 0);
+      expect(d.lash(true).amount, .68);
+    },
+  );
+}

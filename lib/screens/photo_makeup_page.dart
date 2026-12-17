@@ -9,6 +9,8 @@ import '../services/local_works.dart';
 import '../widgets/makeup_catalog_picker.dart';
 import '../widgets/makeup_focus.dart';
 import '../widgets/photo_viewport.dart';
+import 'lash_studio_page.dart';
+import 'makeup_inspect_page.dart';
 
 class PhotoMakeupPage extends StatefulWidget {
   const PhotoMakeupPage({
@@ -17,18 +19,21 @@ class PhotoMakeupPage extends StatefulWidget {
     this.initialDesign = const MakeupDesign(),
     this.initialLook,
     this.initialRecipe,
+    this.initialLashRight,
   });
 
   final String? initialPath;
   final MakeupDesign initialDesign;
   final MakeupLook? initialLook;
   final MakeupRecipe? initialRecipe;
+  final bool? initialLashRight;
 
   @override
   State<PhotoMakeupPage> createState() => _PhotoMakeupPageState();
 }
 
-class _PhotoMakeupPageState extends State<PhotoMakeupPage> {
+class _PhotoMakeupPageState extends State<PhotoMakeupPage>
+    with SingleTickerProviderStateMixin {
   final _viewport = TransformationController();
   final _shareAnchor = GlobalKey();
   final _preview = GlobalKey();
@@ -37,7 +42,20 @@ class _PhotoMakeupPageState extends State<PhotoMakeupPage> {
   MakeupPhoto? _photo;
   MakeupDesign _design = const MakeupDesign();
   MakeupPart _part = MakeupPart.foundation;
-  Matrix4? _beforePoints;
+  Matrix4? _beforePoints, _beforeDetail;
+  Matrix4Tween? _transition;
+  late final AnimationController _motion =
+      AnimationController(
+        vsync: this,
+        duration: const Duration(milliseconds: 230),
+      )..addListener(() {
+        final tween = _transition;
+        if (tween != null) {
+          _viewport.value = tween.transform(
+            Curves.easeOutCubic.transform(_motion.value),
+          );
+        }
+      });
   GlobalKey _controlsKey = GlobalKey();
   MakeupRecipe? _recipe;
   int? _activePoint;
@@ -45,6 +63,7 @@ class _PhotoMakeupPageState extends State<PhotoMakeupPage> {
   bool _busy = false, _saving = false, _original = false, _pointMode = false;
   String? _error;
 
+  bool _lashOpened = false;
   bool get _blocked => _busy || _saving;
 
   @override
@@ -61,6 +80,7 @@ class _PhotoMakeupPageState extends State<PhotoMakeupPage> {
   @override
   void dispose() {
     _photo?.dispose();
+    _motion.dispose();
     _viewport.dispose();
     super.dispose();
   }
@@ -87,6 +107,8 @@ class _PhotoMakeupPageState extends State<PhotoMakeupPage> {
         return;
       }
       final previous = _photo;
+      _motion.stop();
+      _beforeDetail = null;
       _viewport.value = Matrix4.identity();
       setState(() {
         _photo = next;
@@ -106,10 +128,24 @@ class _PhotoMakeupPageState extends State<PhotoMakeupPage> {
         _sliderStart = null;
         _controlsKey = GlobalKey();
         _beforePoints = null;
-        _part = MakeupPart.foundation;
+        _part = widget.initialLashRight == null
+            ? MakeupPart.foundation
+            : MakeupPart.lashes;
         _pointMode = false;
         _original = false;
       });
+      if (initialPath != null &&
+          !_lashOpened &&
+          widget.initialLashRight != null) {
+        _lashOpened = true;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && _photo == next) {
+            _beforeDetail = _viewport.value.clone();
+            _zoom();
+            _openLash(widget.initialLashRight!);
+          }
+        });
+      }
       if (previous != null) {
         WidgetsBinding.instance.addPostFrameCallback((_) => previous.dispose());
       }
@@ -146,9 +182,11 @@ class _PhotoMakeupPageState extends State<PhotoMakeupPage> {
     final before = _sliderStart;
     _sliderStart = null;
     if (before != null &&
-        MakeupPart.values.any(
-          (part) => before.$1.layer(part).amount != _design.layer(part).amount,
-        )) {
+        (before.$1.lash(true).amount != _design.lash(true).amount ||
+            MakeupPart.values.any(
+              (part) =>
+                  before.$1.layer(part).amount != _design.layer(part).amount,
+            ))) {
       setState(() => _remember(before));
     }
   }
@@ -164,6 +202,56 @@ class _PhotoMakeupPageState extends State<PhotoMakeupPage> {
       _recipe = preset;
       _original = false;
     });
+  }
+
+  Future<bool?> _openLash(bool right) async {
+    final photo = _photo;
+    if (photo == null || _blocked) return null;
+    setState(() {
+      _original = false;
+      _finishPoints();
+    });
+    final result = await Navigator.of(context).push<LashResult>(
+      MaterialPageRoute(
+        builder: (_) =>
+            LashStudioPage(photo: photo, design: _design, initialRight: right),
+      ),
+    );
+    if (!mounted || result == null || _photo != photo) return null;
+    final next = result.design;
+    if (next != _design) {
+      final samePigments =
+          next.lash(false) == _design.lash(false) &&
+          next.lash(true) == _design.lash(true);
+      _apply(
+        next,
+        samePigments
+            ? _recipe
+            : next.hasPigment
+            ? MakeupRecipe.mix(next)
+            : null,
+      );
+    }
+    return result.right;
+  }
+
+  void _inspect() {
+    final photo = _photo;
+    if (photo == null || _blocked) return;
+    final focus = switch (MakeupFocus.forPart(_part)) {
+      MakeupFocus.eyes => 2,
+      MakeupFocus.lips => 5,
+      MakeupFocus.face => 1,
+    };
+    Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => MakeupInspectPage(
+          photo: photo,
+          design: _design,
+          initialFocus: focus,
+        ),
+      ),
+    );
   }
 
   Future<void> _save({bool share = false}) async {
@@ -210,7 +298,9 @@ class _PhotoMakeupPageState extends State<PhotoMakeupPage> {
   Widget build(BuildContext context) => Scaffold(
     resizeToAvoidBottomInset: false,
     appBar: AppBar(
-      title: const Text('照片试妆'),
+      leadingWidth: 44,
+      titleSpacing: 4,
+      title: const FittedBox(fit: BoxFit.scaleDown, child: Text('照片试妆')),
       actions: [
         if (_photo != null) ...[
           IconButton(
@@ -296,10 +386,9 @@ class _PhotoMakeupPageState extends State<PhotoMakeupPage> {
         recipe: _recipe,
         photo: photo,
         onChanged: _apply,
-        onPartChanged: (part) => setState(() {
-          _part = part ?? MakeupPart.foundation;
-          _finishPoints();
-        }),
+        initialLashRight: widget.initialLashRight,
+        onLashStudio: _openLash,
+        onPartChanged: _selectPart,
         onStrengthStart: () => _sliderStart = (_design, _recipe),
         onStrengthEnd: _endStrength,
         editingPoints: _pointMode,
@@ -308,7 +397,7 @@ class _PhotoMakeupPageState extends State<PhotoMakeupPage> {
             _finishPoints();
           } else {
             _pointMode = true;
-            _beforePoints = _viewport.value;
+            _beforePoints = _viewport.value.clone();
             _zoom();
           }
           _original = false;
@@ -319,6 +408,19 @@ class _PhotoMakeupPageState extends State<PhotoMakeupPage> {
         padding: const EdgeInsets.fromLTRB(12, 2, 12, 8),
         child: Row(
           children: [
+            OutlinedButton.icon(
+              key: const ValueKey('photo-inspect'),
+              style: OutlinedButton.styleFrom(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 14,
+                ),
+              ),
+              onPressed: _blocked ? null : _inspect,
+              icon: const Icon(Icons.fullscreen_rounded, size: 20),
+              label: const Text('看大图', style: TextStyle(fontSize: 13)),
+            ),
+            const SizedBox(width: 8),
             Expanded(
               child: FilledButton.icon(
                 style: FilledButton.styleFrom(
@@ -410,7 +512,7 @@ class _PhotoMakeupPageState extends State<PhotoMakeupPage> {
               children: [
                 Listener(
                   onPointerDown: !editing
-                      ? null
+                      ? (_) => _motion.stop()
                       : (event) {
                           _activePoint = _nearestPoint(
                             event.localPosition,
@@ -524,8 +626,10 @@ class _PhotoMakeupPageState extends State<PhotoMakeupPage> {
                               ),
                               IconButton(
                                 tooltip: '查看全图',
-                                onPressed: () =>
-                                    _viewport.value = Matrix4.identity(),
+                                onPressed: () {
+                                  _motion.stop();
+                                  _viewport.value = Matrix4.identity();
+                                },
                                 icon: const Icon(
                                   Icons.fit_screen_outlined,
                                   size: 20,
@@ -566,13 +670,49 @@ class _PhotoMakeupPageState extends State<PhotoMakeupPage> {
     ),
   );
 
-  void _zoom() {
+  // Frame a detail once when the working area changes. Browsing colours,
+  // swapping eyes and undoing an edit must not reset a hand-set close-up.
+  void _selectPart(MakeupPart? part) {
+    final old = MakeupFocus.forPart(_part);
+    setState(() {
+      _finishPoints();
+      _original = false;
+      _part = part ?? MakeupPart.foundation;
+    });
+    final focus = MakeupFocus.forPart(_part);
+    if (focus == old) return;
+    if (focus == MakeupFocus.face) {
+      if (_beforeDetail case final view?) _moveView(view);
+      _beforeDetail = null;
+    } else {
+      _beforeDetail ??= _viewport.value.clone();
+      _zoom(animate: true);
+    }
+  }
+
+  void _moveView(Matrix4 next) {
+    _motion.stop();
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _viewport.value = next;
+    } else {
+      _transition = Matrix4Tween(begin: _viewport.value.clone(), end: next);
+      _motion.forward(from: 0);
+    }
+  }
+
+  void _zoom({bool animate = false}) {
     final box = _preview.currentContext?.findRenderObject() as RenderBox?;
     final photo = _photo;
     if (box == null || !box.hasSize || photo == null) return;
-    _viewport.value = MakeupFocus.forPart(
+    final next = MakeupFocus.forPart(
       _part,
     ).transform(photo, _design, box.size, _viewport.value);
+    if (animate) {
+      _moveView(next);
+    } else {
+      _motion.stop();
+      _viewport.value = next;
+    }
   }
 
   void _finishPoints() {
