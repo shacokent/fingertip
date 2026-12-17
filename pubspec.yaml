@@ -1,7 +1,7 @@
 name: offline_nail_demo
 description: Offline nail and makeup try-on for Android and iOS.
 publish_to: none
-version: 0.19.1+32
+version: 0.20.0+33
 environment:
   sdk: '>=3.12.0 <4.0.0'
 dependencies:
@@ -28,8 +28,13 @@ flutter:
     - assets/branding/logo.jpg
     - assets/licenses/
     - assets/models/MEDIAPIPE_LICENSE.txt
-    - assets/models/hand_landmarker.task
-    - assets/models/face_landmarker.task
+    - path: assets/models/hand_landmarker.task
+      platforms: [android]
+    - path: assets/models/face_landmarker.task
+      platforms: [android]
+    - path: assets/models/face_landmarks.onnx
+      platforms: [ios]
+    - assets/models/MEDIAPIPE_NOTICE.txt
     - assets/models/nail_segmentation.onnx
     - assets/samples/hand.jpg
     - assets/samples/beauty_face.png

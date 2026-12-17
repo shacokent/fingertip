@@ -6,6 +6,7 @@ class NailPlanRail extends StatefulWidget {
   const NailPlanRail({
     super.key,
     required this.plans,
+    this.swatches = const {},
     required this.activeId,
     required this.enabled,
     required this.onAdd,
@@ -15,6 +16,7 @@ class NailPlanRail extends StatefulWidget {
   });
 
   final Map<int, String> plans;
+  final Map<int, List<Color>> swatches;
   final int activeId;
   final bool enabled;
   final VoidCallback onAdd;
@@ -63,6 +65,32 @@ class _NailPlanRailState extends State<NailPlanRail> {
     });
   }
 
+  Widget? _swatch(List<Color>? colors) {
+    if (colors == null || colors.isEmpty) return null;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        border: Border.all(color: Colors.white, width: 1),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(1),
+        child: ClipOval(
+          child: Row(
+            children: [
+              for (final color in colors)
+                Expanded(
+                  child: ColoredBox(
+                    color: color,
+                    child: const SizedBox.expand(),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   void dispose() {
     _scroll.dispose();
@@ -98,6 +126,29 @@ class _NailPlanRailState extends State<NailPlanRail> {
                             excludeFromSemantics: true,
                             child: ChoiceChip(
                               key: ValueKey('nail-plan-${plan.key}'),
+                              showCheckmark: false,
+                              avatar: _swatch(widget.swatches[plan.key]),
+                              shape: const StadiumBorder(),
+                              selectedColor: const Color(0xFFF6E4E7),
+                              backgroundColor: const Color(0xFFF4F0EF),
+                              labelStyle: TextStyle(
+                                fontSize: 13,
+                                fontWeight: plan.key == widget.activeId
+                                    ? FontWeight.w600
+                                    : FontWeight.w400,
+                              ),
+                              side: BorderSide(
+                                color: plan.key == widget.activeId
+                                    ? const Color(0xFF99576B)
+                                    : Colors.transparent,
+                              ),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 4,
+                              ),
+                              labelPadding: const EdgeInsets.symmetric(
+                                horizontal: 5,
+                              ),
                               label: ConstrainedBox(
                                 constraints: const BoxConstraints(
                                   maxWidth: 108,

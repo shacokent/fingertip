@@ -56,10 +56,13 @@ void configureNailShader(
   for (var i = 0; i < values.length; i++) {
     shader.setFloat(i, values[i]);
   }
-  shader.setImageSampler(0, photo);
-  shader.setImageSampler(1, mask);
-  shader.setImageSampler(2, design ?? photo);
-  shader.setImageSampler(3, warp ?? photo);
+  // Rotation and magnification otherwise snap both the contour and the
+  // reflected light to individual texels. Bilinear sampling keeps the
+  // existing subpixel coverage without a blur pass or an enlarged mask.
+  shader.setImageSampler(0, photo, filterQuality: FilterQuality.low);
+  shader.setImageSampler(1, mask, filterQuality: FilterQuality.low);
+  shader.setImageSampler(2, design ?? photo, filterQuality: FilterQuality.low);
+  shader.setImageSampler(3, warp ?? photo, filterQuality: FilterQuality.low);
 }
 
 /// Decodes local DIY artwork with a bounded GPU texture size.
@@ -298,6 +301,9 @@ class NailRenderer extends ChangeNotifier {
         final mapped = _canonicalSurface.uv(u, v);
         rgba[index] = (mapped.dx * 255).round();
         rgba[index + 1] = (mapped.dy * 255).round();
+        // R/G follow the DIY canvas. B stores the actual position between
+        // this row's sidewalls, so lighting follows an off-center plate.
+        rgba[index + 2] = (u * 255).round();
         rgba[index + 3] = 255;
       }
     }

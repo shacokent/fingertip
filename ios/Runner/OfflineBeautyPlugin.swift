@@ -449,7 +449,6 @@ final class OfflineBeautyPlugin: NSObject, FlutterPlugin, FlutterStreamHandler,
     }
     let box = face.boundingBox
     guard box.width > 0.04, box.height > 0.06 else { return (nil, 0, nil) }
-    let makeup = includeMakeup ? makeupRegions(face) : nil
     func center(_ region: VNFaceLandmarkRegion2D?) -> CGPoint? {
       guard let region = region, region.pointCount > 0 else { return nil }
       let points = region.normalizedPoints
@@ -495,18 +494,16 @@ final class OfflineBeautyPlugin: NSObject, FlutterPlugin, FlutterStreamHandler,
         payload["rightEyeX"] = Double(right.x)
         payload["rightEyeY"] = Double(right.y)
         payload["geometrySource"] = "visionLandmarks"
-        return (payload, 1, makeup)
+        return (payload, 1, includeMakeup ? makeupRegions(face) : nil)
       }
     }
-    // VNFaceObservation also exposes angles from the face detector itself.
-    // They are real observations, not a centered-face template. When detailed
-    // landmarks are unreliable, omit them and preserve this measured pose.
-    guard let observedRoll = face.roll?.doubleValue, let observedYaw = face.yaw?.doubleValue,
-          observedRoll.isFinite, observedYaw.isFinite else { return (nil, 1, makeup) }
-    payload["roll"] = -observedRoll
-    payload["yaw"] = -observedYaw
+    // The detector box can still be valid when the landmark fit has
+    // collapsed. Retain only measured pose and bounds for still-image
+    // recovery. A pose alone must never be used for the live makeup layer.
+    if let roll = face.roll?.doubleValue, roll.isFinite { payload["roll"] = -roll }
+    if let yaw = face.yaw?.doubleValue, yaw.isFinite { payload["yaw"] = -yaw }
     payload["geometrySource"] = "visionFacePose"
-    return (payload, 1, makeup)
+    return (payload, 1, nil)
   }
 
   private func makeupRegions(_ face: VNFaceObservation) -> [String: [[Double]]]? {

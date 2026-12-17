@@ -235,7 +235,6 @@ enum NailEdgeReviewReason {
 
 class AnalysisResult {
   const AnalysisResult({
-    required this.imagePath,
     required this.pngBytes,
     required this.width,
     required this.height,
@@ -245,7 +244,6 @@ class AnalysisResult {
     this.notice,
     this.edgeReviewById = const {},
   });
-  final String imagePath;
   final Uint8List pngBytes;
   final int width, height;
   final List<NailRegion> nails;

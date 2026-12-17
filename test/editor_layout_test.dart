@@ -10,6 +10,7 @@ import 'package:offline_nail_demo/screens/diy_studio_page.dart';
 import 'package:offline_nail_demo/services/diy_library.dart';
 import 'package:offline_nail_demo/services/nail_renderer.dart';
 import 'package:offline_nail_demo/widgets/inline_style_browser.dart';
+import 'package:offline_nail_demo/widgets/nail_comparison.dart';
 import 'package:offline_nail_demo/widgets/photo_viewport.dart';
 
 void main() {
@@ -23,6 +24,128 @@ void main() {
   tearDown(() async {
     if (await temporary.exists()) await temporary.delete(recursive: true);
   });
+
+  testWidgets(
+    'a recipe can be shifted, compared, redone and customized on one nail',
+    (tester) async {
+      await _open(tester, library, twoNails: true);
+      Future<void> tap(String key) =>
+          _tapVisible(tester, find.byKey(ValueKey(key)));
+      final bounds = tester.getRect(find.byType(NailScene));
+      await tap('nail-plan-add');
+      await tap('nail-tool-sets');
+      await tap('nail-set-merlot');
+      expect(_scene(tester).styles[0]!.id, 'wine');
+      expect(_scene(tester).styles[1]!.id, 'micro_burgundy');
+      await tap('nail-set-shift');
+      expect(_scene(tester).styles[1]!.id, 'wine');
+      await _tapVisible(tester, find.byTooltip('撤销'));
+      await _until(tester, () => _scene(tester).styles[0]!.id == 'wine');
+      await _tapVisible(tester, find.byTooltip('重做'));
+      await _until(tester, () => _scene(tester).styles[1]!.id == 'wine');
+      final toggle = find.byKey(const ValueKey('compare-toggle'));
+      final handle = find.byKey(const ValueKey('compare-handle'));
+      await tester.tap(toggle);
+      await _until(tester, () => handle.evaluate().isNotEmpty);
+      await tester.pumpAndSettle();
+      final comparison = tester.widget<NailComparison>(
+        find.byType(NailComparison),
+      );
+      expect(comparison.reference, 1);
+      expect(comparison.active, 2);
+      final start = tester.getCenter(handle);
+      await tester.drag(handle, const Offset(75, 0));
+      await tester.pumpAndSettle();
+      expect(tester.getCenter(handle).dx, greaterThan(start.dx + 30));
+      expect(_scene(tester).styles[1]!.id, 'wine');
+      expect(tester.getRect(find.byType(NailScene)), bounds);
+      await tap('nail-plan-1');
+      await _until(tester, () => handle.evaluate().isNotEmpty);
+      final swapped = tester.widget<NailComparison>(
+        find.byType(NailComparison),
+      );
+      expect(swapped.active, 1);
+      expect(swapped.reference, 2);
+      expect(tester.getCenter(handle).dx, greaterThan(start.dx + 30));
+      await tap('nail-plan-2');
+      await _until(tester, () => handle.evaluate().isNotEmpty);
+      expect(
+        tester.widget<NailComparison>(find.byType(NailComparison)).reference,
+        1,
+      );
+      await tap('compare-source');
+      await _tapVisible(
+        tester,
+        find.widgetWithText(CheckedPopupMenuItem<int>, '原图'),
+      );
+      final original = tester.widget<NailComparison>(
+        find.byType(NailComparison),
+      );
+      expect(original.reference, 0);
+      final viewport = tester.widget<PhotoViewport>(find.byType(PhotoViewport));
+      expect(original.transform, same(viewport.controller));
+      await tap('compare-toggle');
+      expect(handle, findsNothing);
+      await tester.tap(find.byType(NailScene));
+      await tester.pumpAndSettle();
+      await tap('inline-category-classic');
+      await tap('inline-style-rose');
+      await _until(tester, () => _scene(tester).styles[0]!.id == 'rose');
+      expect(_scene(tester).styles[1]!.id, 'wine');
+      await tap('nail-plan-1');
+      expect(_scene(tester).styles.values.every((e) => e.id == 'rose'), isTrue);
+      expect(tester.takeException(), isNull);
+      await _close(tester);
+    },
+  );
+
+  testWidgets(
+    'colour browse keeps the photo fixed and a new edit clears redo',
+    (tester) async {
+      await _open(tester, library, twoNails: true);
+      Future<void> tap(String key) =>
+          _tapVisible(tester, find.byKey(ValueKey(key)));
+      final bounds = tester.getRect(find.byType(NailScene));
+      await tap('tone-mode');
+      expect(find.text('按款式'), findsOneWidget);
+      await tap('inline-category-red');
+      await tap('inline-style-wine');
+      await _until(tester, () => _scene(tester).styles[0]!.id == 'wine');
+      expect(_scene(tester).styles[1]!.id, 'wine');
+      await _tapVisible(tester, find.byTooltip('撤销'));
+      await _until(tester, () => _scene(tester).styles[0]!.id == 'rose');
+      expect(
+        tester
+            .widget<IconButton>(
+              find.widgetWithIcon(IconButton, Icons.redo_rounded),
+            )
+            .onPressed,
+        isNotNull,
+      );
+      await tap('tone-mode');
+      await tap('inline-style-sage');
+      await _until(tester, () => _scene(tester).styles[0]!.id == 'sage');
+      await tap('tone-mode');
+      expect(
+        find.byKey(const ValueKey('inline-category-green')).hitTestable(),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('inline-style-sage')).hitTestable(),
+        findsOneWidget,
+      );
+      expect(
+        tester
+            .widget<IconButton>(
+              find.widgetWithIcon(IconButton, Icons.redo_rounded),
+            )
+            .onPressed,
+        isNull,
+      );
+      expect(tester.getRect(find.byType(NailScene)), bounds);
+      await _close(tester);
+    },
+  );
 
   testWidgets('original preview ends when the held pointer lifts or cancels', (
     tester,
@@ -710,7 +833,6 @@ AnalysisResult _analysis({
   final photo = img.Image(width: 64, height: 96);
   img.fill(photo, color: img.ColorRgb8(219, 175, 150));
   return AnalysisResult(
-    imagePath: '/test/manual-hand.png',
     pngBytes: img.encodePng(photo),
     width: 64,
     height: 96,

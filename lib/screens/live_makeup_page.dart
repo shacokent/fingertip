@@ -5,9 +5,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 
+import '../services/makeup_recipes.dart';
 import '../services/photo_makeup.dart';
 import '../widgets/makeup_catalog_picker.dart';
-import '../widgets/makeup_style_illustration.dart';
 import 'camera_page.dart';
 import 'photo_makeup_page.dart';
 
@@ -26,21 +26,6 @@ class LiveMakeupPage extends StatefulWidget {
 
   @override
   State<LiveMakeupPage> createState() => _LiveMakeupPageState();
-}
-
-enum _MakeupSection {
-  looks('妆造', []),
-  lashes('美睫', [MakeupPart.lashes]),
-  eyes('眼妆', [MakeupPart.shadow, MakeupPart.liner, MakeupPart.brows]),
-  lips('唇妆', [MakeupPart.lipstick]),
-  skin('底妆', [MakeupPart.foundation, MakeupPart.concealer, MakeupPart.powder]),
-  cheeks('面部', [MakeupPart.blush, MakeupPart.contour, MakeupPart.highlight]),
-  shape('眼形', [MakeupPart.doubleLid]);
-
-  const _MakeupSection(this.label, this.parts);
-
-  final String label;
-  final List<MakeupPart> parts;
 }
 
 class _TrackedMakeupFrame {
@@ -64,9 +49,7 @@ class _LiveMakeupPageState extends State<LiveMakeupPage>
   Timer? _focusExpiry;
   Completer<void>? _abortStart;
   MakeupDesign _design = const MakeupDesign();
-  MakeupLook? _look;
-  _MakeupSection _section = _MakeupSection.looks;
-  MakeupPart _part = MakeupPart.lashes;
+  MakeupRecipe? _look;
   int _session = 0, _lastTimestamp = -1;
   bool _front = true, _mirrored = false, _viewReady = false;
   bool _opening = false, _ready = false, _foreground = true;
@@ -80,8 +63,9 @@ class _LiveMakeupPageState extends State<LiveMakeupPage>
   bool get _supported =>
       widget.previewBuilder != null || Platform.isAndroid || Platform.isIOS;
   bool get _cameraAction => _ready && !_busy && !_closing && !_flipping;
-  bool get _hasMakeup =>
-      MakeupPart.values.any((part) => _design.layer(part).amount > 0);
+  bool get _hasMakeup => MakeupPart.values.any(
+    (part) => part != MakeupPart.eyeCorner && _design.layer(part).amount > 0,
+  );
 
   @override
   void initState() {
@@ -400,7 +384,7 @@ class _LiveMakeupPageState extends State<LiveMakeupPage>
           builder: (_) => PhotoMakeupPage(
             initialPath: photoPath,
             initialDesign: design,
-            initialLook: look,
+            initialRecipe: look,
           ),
         ),
       );
@@ -472,6 +456,7 @@ class _LiveMakeupPageState extends State<LiveMakeupPage>
       if (!didPop) unawaited(_close());
     },
     child: Scaffold(
+      resizeToAvoidBottomInset: false,
       appBar: AppBar(
         title: const Text('实时试妆'),
         actions: [
@@ -496,11 +481,18 @@ class _LiveMakeupPageState extends State<LiveMakeupPage>
           builder: (_, constraints) => Column(
             children: [
               Expanded(child: _preview()),
-              ConstrainedBox(
-                constraints: BoxConstraints(
-                  maxHeight: constraints.maxHeight * .42,
+              SizedBox(
+                height: (constraints.maxHeight * .44).clamp(0, 232),
+                child: MakeupControls(
+                  design: _design,
+                  recipe: _look,
+                  enabled: !_busy && !_closing,
+                  onChanged: (design, recipe) => setState(() {
+                    _design = design;
+                    _look = recipe;
+                    _compare = false;
+                  }),
                 ),
-                child: SingleChildScrollView(child: _controls()),
               ),
               _captureBar(),
             ],
@@ -587,7 +579,7 @@ class _LiveMakeupPageState extends State<LiveMakeupPage>
               ColoredBox(
                 color: const Color(0xFF171418),
                 child: Center(
-                  child: Padding(
+                  child: SingleChildScrollView(
                     padding: const EdgeInsets.all(20),
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
@@ -642,9 +634,8 @@ class _LiveMakeupPageState extends State<LiveMakeupPage>
   );
 
   Widget _captureBar() => Padding(
-    padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
+    padding: const EdgeInsets.fromLTRB(12, 2, 12, 8),
     child: Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
         IconButton.outlined(
           tooltip: '从相册选择',
@@ -653,227 +644,47 @@ class _LiveMakeupPageState extends State<LiveMakeupPage>
               : () => _editPhoto(capture: false),
           icon: const Icon(Icons.photo_library_outlined),
         ),
-        ValueListenableBuilder<_TrackedMakeupFrame?>(
-          valueListenable: _tracking,
-          builder: (_, frame, _) => FilledButton.icon(
-            onPressed: _cameraAction && frame != null
-                ? () => _editPhoto(capture: true)
-                : null,
-            icon: const Icon(Icons.camera_alt_outlined),
-            label: Text(_busy ? '正在处理' : '拍照'),
+        const SizedBox(width: 10),
+        Expanded(
+          child: ValueListenableBuilder<_TrackedMakeupFrame?>(
+            valueListenable: _tracking,
+            builder: (_, frame, _) => FilledButton.icon(
+              style: FilledButton.styleFrom(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 8,
+                  vertical: 14,
+                ),
+              ),
+              onPressed: _cameraAction && frame != null
+                  ? () => _editPhoto(capture: true)
+                  : null,
+              icon: const Icon(Icons.camera_alt_outlined),
+              label: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(_busy ? '正在处理' : '拍照'),
+              ),
+            ),
           ),
         ),
-        OutlinedButton.icon(
-          onPressed: !_hasMakeup || _busy || _closing
-              ? null
-              : () => setState(() => _compare = !_compare),
-          icon: const Icon(Icons.compare_outlined),
-          label: Text(_compare ? '查看妆效' : '对比原肤'),
+        const SizedBox(width: 10),
+        Flexible(
+          child: OutlinedButton.icon(
+            style: OutlinedButton.styleFrom(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 14),
+            ),
+            onPressed: !_hasMakeup || _busy || _closing
+                ? null
+                : () => setState(() => _compare = !_compare),
+            icon: const Icon(Icons.compare_outlined),
+            label: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(_compare ? '查看妆效' : '对比原肤'),
+            ),
+          ),
         ),
       ],
     ),
   );
-
-  void _apply(MakeupDesign design, {MakeupLook? look}) => setState(() {
-    _design = design;
-    _look = look;
-    _compare = false;
-  });
-
-  void _setLayer(MakeupLayer layer) => _apply(_design.setLayer(_part, layer));
-
-  Widget _strip(Iterable<Widget> children) => SingleChildScrollView(
-    scrollDirection: Axis.horizontal,
-    padding: const EdgeInsets.symmetric(horizontal: 12),
-    child: Row(
-      children: [
-        for (final child in children)
-          Padding(padding: const EdgeInsets.only(right: 7), child: child),
-      ],
-    ),
-  );
-
-  Widget _controls() => Column(
-    crossAxisAlignment: CrossAxisAlignment.stretch,
-    children: [
-      _strip(
-        _MakeupSection.values.map(
-          (section) => ChoiceChip(
-            label: Text(section.label),
-            selected: _section == section,
-            onSelected: _busy || _closing
-                ? null
-                : (_) => setState(() {
-                    _section = section;
-                    if (section.parts.isNotEmpty) _part = section.parts.first;
-                  }),
-          ),
-        ),
-      ),
-      if (_section == _MakeupSection.looks) _looks() else _parts(),
-    ],
-  );
-
-  Widget _looks() {
-    final look = _look;
-    return MakeupLookPicker(
-      selectedLook: look,
-      hasMakeup: _hasMakeup,
-      strength: look?.strengthIn(_design) ?? 1,
-      enabled: !_busy && !_closing,
-      onSelect: (next) =>
-          _apply(next?.design ?? const MakeupDesign(), look: next),
-      onStrengthChanged: (amount) {
-        if (look != null) _apply(look.atStrength(amount), look: look);
-      },
-    );
-  }
-
-  Widget _card(
-    String label,
-    bool selected,
-    Widget illustration,
-    VoidCallback onTap,
-  ) {
-    final colors = Theme.of(context).colorScheme;
-    return Material(
-      color: selected ? colors.primaryContainer : colors.surfaceContainerLow,
-      clipBehavior: Clip.antiAlias,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(12),
-        side: BorderSide(
-          color: selected ? colors.primary : colors.outlineVariant,
-        ),
-      ),
-      child: Semantics(
-        selected: selected,
-        button: true,
-        child: InkWell(
-          onTap: _busy || _closing ? null : onTap,
-          child: SizedBox(
-            width: 78,
-            child: Padding(
-              padding: const EdgeInsets.all(4),
-              child: Column(
-                children: [
-                  SizedBox(
-                    width: double.infinity,
-                    height: 37,
-                    child: illustration,
-                  ),
-                  Text(
-                    label,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.labelSmall,
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _parts() {
-    final effect = _design.layer(_part);
-    final styles = _part.styleNames;
-    final shape = _section == _MakeupSection.shape;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        if (_section.parts.length > 1)
-          _strip(
-            _section.parts.map(
-              (part) => ChoiceChip(
-                label: Text(part.label),
-                selected: _part == part,
-                onSelected: _busy || _closing
-                    ? null
-                    : (_) => setState(() => _part = part),
-              ),
-            ),
-          ),
-        if (shape)
-          const Padding(
-            padding: EdgeInsets.fromLTRB(12, 2, 12, 4),
-            child: Text('双眼皮妆'),
-          ),
-        if (_part == MakeupPart.lashes)
-          _strip(
-            styles.indexed.map(
-              (item) => _card(
-                item.$2,
-                effect.amount > 0 && effect.style == item.$1,
-                MakeupStyleIllustration(lashStyle: item.$1, lashesOnly: true),
-                () => _setLayer(
-                  effect.copyWith(
-                    style: item.$1,
-                    amount: effect.amount > 0 ? effect.amount : .5,
-                  ),
-                ),
-              ),
-            ),
-          )
-        else if (styles.length > 1)
-          _strip(
-            styles.indexed.map(
-              (item) => ChoiceChip(
-                label: Text(item.$2),
-                selected: effect.amount > 0 && effect.style == item.$1,
-                onSelected: _busy || _closing
-                    ? null
-                    : (_) => _setLayer(
-                        effect.copyWith(
-                          style: item.$1,
-                          amount: effect.amount > 0 ? effect.amount : .38,
-                        ),
-                      ),
-              ),
-            ),
-          ),
-        if (!shape && _part.palette.length > 1)
-          MakeupShadePicker(
-            part: _part,
-            selectedColor: effect.amount > 0 ? effect.color : null,
-            onSelect: _busy || _closing
-                ? null
-                : (color) => _setLayer(
-                    effect.copyWith(
-                      color: color,
-                      amount: effect.amount > 0 ? effect.amount : .38,
-                    ),
-                  ),
-          ),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12),
-          child: Row(
-            children: [
-              Text(shape ? '幅度' : '薄厚'),
-              Expanded(
-                child: Slider(
-                  value: effect.amount,
-                  onChanged: _busy || _closing
-                      ? null
-                      : (amount) => _setLayer(effect.copyWith(amount: amount)),
-                ),
-              ),
-              Text('${(effect.amount * 100).round()}%'),
-              if (effect.amount > 0)
-                IconButton(
-                  tooltip: '卸除${_part.label}',
-                  onPressed: _busy || _closing
-                      ? null
-                      : () => _setLayer(effect.copyWith(amount: 0)),
-                  icon: const Icon(Icons.remove_circle_outline, size: 19),
-                ),
-            ],
-          ),
-        ),
-      ],
-    );
-  }
 }
 
 Rect _previewRect(Size source, Size bounds) => Alignment.center.inscribe(

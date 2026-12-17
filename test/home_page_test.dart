@@ -3,7 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:offline_nail_demo/main.dart';
 import 'package:offline_nail_demo/screens/live_makeup_page.dart';
-import 'package:offline_nail_demo/screens/nail_home_page.dart';
+import 'package:offline_nail_demo/screens/home_page.dart';
 
 void main() {
   const versionChannel = MethodChannel('offline_nail/app_info');
@@ -33,7 +33,9 @@ void main() {
     expect((logo.image as AssetImage).assetName, 'assets/branding/logo.jpg');
     expect(find.text('美甲'), findsOneWidget);
     expect(find.text('美妆'), findsOneWidget);
-    expect(find.text('拍照试戴'), findsNothing);
+    expect(find.text('拍照试戴'), findsOneWidget);
+    expect(find.text('相册'), findsNWidgets(2));
+    expect(find.text('我的作品'), findsOneWidget);
     expect(find.text('从相册选择'), findsNothing);
     expect(find.byKey(const ValueKey('home-privacy-notice')), findsOneWidget);
     expect(find.textContaining('完全离线运行，不联网'), findsOneWidget);
@@ -43,7 +45,7 @@ void main() {
   });
 
   testWidgets(
-    'home does not initialize vision or camera and nail entry preserves capture flow',
+    'gallery shortcuts are direct, cancellable and do not open a camera',
     (tester) async {
       var recognitionCalls = 0, beautyCalls = 0;
       const hands = MethodChannel('offline_nail/hand_landmarker');
@@ -64,18 +66,32 @@ void main() {
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
             .setMockMethodCallHandler(beauty, null);
       });
-      await tester.pumpWidget(const NailStudioApp());
+      final requests = <bool>[];
+      await tester.pumpWidget(
+        MaterialApp(
+          home: HomePage(
+            pickPhoto: (nails) async {
+              requests.add(nails);
+              return null;
+            },
+          ),
+        ),
+      );
       await tester.pumpAndSettle();
       expect(find.text('用示例体验'), findsNothing);
       expect(find.text('手形引导'), findsNothing);
       expect(find.byIcon(Icons.info_outline_rounded), findsNothing);
       expect(recognitionCalls, 0);
       expect(beautyCalls, 0);
-      await tester.tap(find.byKey(const ValueKey('home-nails')));
-      await tester.pumpAndSettle();
-      expect(find.byType(NailHomePage), findsOneWidget);
-      expect(find.text('拍照试戴'), findsOneWidget);
-      expect(find.text('从相册选择'), findsOneWidget);
+      for (final module in ['nails', 'beauty']) {
+        final key = find.byKey(ValueKey('home-$module-gallery'));
+        await tester.ensureVisible(key);
+        await tester.tap(key);
+        await tester.pumpAndSettle();
+        expect(find.byType(HomePage), findsOneWidget);
+      }
+      expect(requests, [true, false]);
+      expect(recognitionCalls, 0);
       expect(beautyCalls, 0);
       expect(tester.takeException(), isNull);
     },
@@ -118,6 +134,7 @@ void main() {
     await tester.pumpWidget(const NailStudioApp());
     await tester.pumpAndSettle();
     expect(find.text('实时试妆 · 妆造与美睫'), findsOneWidget);
+    await tester.ensureVisible(find.byKey(const ValueKey('home-beauty')));
     await tester.tap(find.byKey(const ValueKey('home-beauty')));
     await tester.pumpAndSettle();
     expect(find.byType(LiveMakeupPage), findsOneWidget);
@@ -127,10 +144,7 @@ void main() {
     expect(tester.widget<OutlinedButton>(compare).onPressed, isNull);
     await tester.tap(find.text('清透日常'));
     await tester.pumpAndSettle();
-    expect(
-      tester.widget<OutlinedButton>(compare).onPressed,
-      isNotNull,
-    );
+    expect(tester.widget<OutlinedButton>(compare).onPressed, isNotNull);
     expect(calls, isEmpty);
     expect(tester.takeException(), isNull);
   });

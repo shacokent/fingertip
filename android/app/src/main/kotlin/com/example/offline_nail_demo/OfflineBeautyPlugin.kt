@@ -717,20 +717,23 @@ class OfflineBeautyPlugin(private val activity: Activity, engine: FlutterEngine)
                 try {
                     val width = bitmap.width
                     val height = bitmap.height
-                    val image = BitmapImageBuilder(bitmap).build()
-                    val detection = try { detector(video = false).detect(image) } finally { image.close() }
-                    val faces = detection.faceLandmarks()
-                    val face = faceGeometry(detection, width, height)
-                    val payload = mutableMapOf<String, Any?>("width" to width, "height" to height,
-                        "face" to face,
-                        "faceCount" to faces.size,
-                        "backend" to "MediaPipe 0.10.35 CPU (local model)")
-                    if (includeMakeup && faces.size == 1) {
-                        val points = faces.single()
-                        payload["makeupMesh"] = makeupMesh(points)
-                        if (face != null) skinSample(bitmap, face, points)?.let { payload["skinSample"] = it }
+                    // MPImage.close recycles its backing bitmap. Keep it alive until
+                    // cheek sampling has finished, just like the live camera path.
+                    BitmapImageBuilder(bitmap).build().use { image ->
+                        val detection = detector(video = false).detect(image)
+                        val faces = detection.faceLandmarks()
+                        val face = faceGeometry(detection, width, height)
+                        val payload = mutableMapOf<String, Any?>("width" to width, "height" to height,
+                            "face" to face,
+                            "faceCount" to faces.size,
+                            "backend" to "MediaPipe 0.10.35 CPU (local model)")
+                        if (includeMakeup && faces.size == 1) {
+                            val points = faces.single()
+                            payload["makeupMesh"] = makeupMesh(points)
+                            if (face != null) skinSample(bitmap, face, points)?.let { payload["skinSample"] = it }
+                        }
+                        main.post { result.success(payload) }
                     }
-                    main.post { result.success(payload) }
                 } finally { if (!bitmap.isRecycled) bitmap.recycle() }
             } catch (error: Throwable) {
                 main.post { result.error("FACE_ANALYSIS_FAILED", "本机图片无法完成脸部定位。", null) }

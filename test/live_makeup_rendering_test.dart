@@ -57,13 +57,18 @@ void main() {
     bool mirrored = false,
   }) async {
     final recorder = ui.PictureRecorder();
-    paintLiveMakeup(
-      Canvas(recorder),
-      const Rect.fromLTWH(0, 0, 200, 200),
-      geometry,
-      design,
-      mirrored: mirrored,
-    );
+    const rect = Rect.fromLTWH(0, 0, 200, 200);
+    if (geometry is MakeupPhoto) {
+      paintMakeup(Canvas(recorder), rect, geometry, design);
+    } else {
+      paintLiveMakeup(
+        Canvas(recorder),
+        rect,
+        geometry,
+        design,
+        mirrored: mirrored,
+      );
+    }
     final picture = recorder.endRecording();
     try {
       final image = await picture.toImage(200, 200);
@@ -200,6 +205,133 @@ void main() {
       expect(alpha(moved, 131, 124), closeTo(alpha(full, 107, 124), 3));
     },
   );
+
+  test(
+    'all six lip finishes keep even a narrow mouth opening and soft corners',
+    () async {
+      final nearlyClosed = MakeupFaceGeometry({
+        ...regions,
+        'innerLips': const [
+          Offset(.45, .65),
+          Offset(.50, .645),
+          Offset(.57, .645),
+          Offset(.62, .65),
+          Offset(.57, .657),
+          Offset(.50, .657),
+        ],
+      });
+      for (
+        var style = 0;
+        style < MakeupPart.lipstick.styleNames.length;
+        style++
+      ) {
+        final ink = const MakeupDesign().setLayer(
+          MakeupPart.lipstick,
+          MakeupLayer(color: const Color(0xffb63856), amount: 1, style: style),
+        );
+        final pixels = await layer(nearlyClosed, ink);
+        for (final x in [104, 107, 110]) {
+          expect(
+            alpha(pixels, x, 130),
+            0,
+            reason: 'style $style should not fill the seam',
+          );
+        }
+        expect(alpha(pixels, 107, 127), greaterThan(90));
+        expect(alpha(pixels, 81, 129), lessThan(alpha(pixels, 107, 127) ~/ 2));
+        expect(alpha(pixels, 107, 122), lessThan(alpha(pixels, 107, 127)));
+      }
+    },
+  );
+
+  test(
+    'live and photo share pigment, edits retain the measured mouth hole',
+    () async {
+      final recorder = ui.PictureRecorder();
+      Canvas(recorder);
+      final blank = recorder.endRecording();
+      final photo = MakeupPhoto(await blank.toImage(200, 200), regions);
+      blank.dispose();
+      addTearDown(photo.dispose);
+      final look = MakeupLook.hongKong.design;
+      final original = await layer(MakeupFaceGeometry(regions), look);
+      final still = await layer(photo, look);
+      expect(still, orderedEquals(original));
+      final controls = makeupPoints(photo, look, MakeupPart.lipstick);
+      expect(controls, hasLength(12));
+      final moved = look.setPoint(
+        photo,
+        MakeupPart.lipstick,
+        3,
+        controls[3] - const Offset(0, .04),
+      );
+      final adjusted = await layer(photo, moved);
+      expect(alpha(adjusted, 107, 119), greaterThan(alpha(still, 107, 119)));
+      expect(alpha(adjusted, 107, 132), 0);
+      expect(
+        await layer(photo, moved.resetPoints(MakeupPart.lipstick)),
+        orderedEquals(original),
+      );
+    },
+  );
+
+  test('a blink tucks only the corresponding upper lash fan', () async {
+    final look = const MakeupDesign().setLayer(
+      MakeupPart.lashes,
+      const MakeupLayer(color: Color(0xff251521), style: 3, amount: 1),
+    );
+    final open = await layer(MakeupFaceGeometry(regions), look);
+    final blink = await layer(
+      MakeupFaceGeometry({
+        ...regions,
+        'eyeA': [for (final p in eye) Offset(p.dx, .4 + (p.dy - .4) * .03)],
+      }),
+      look,
+    );
+    int energy(Uint8List data, int from) {
+      var sum = 0;
+      for (var y = 55; y < 88; y++) {
+        for (var x = from; x < from + 50; x++) {
+          sum += alpha(data, x, y);
+        }
+      }
+      return sum;
+    }
+
+    expect(energy(open, 49), greaterThan(300));
+    expect(energy(blink, 49), lessThan(energy(open, 49) ~/ 2));
+    expect(energy(blink, 99), closeTo(energy(open, 99), 5));
+  });
+
+  test('lid and cheek controls stay aligned when a portrait face tilts', () {
+    const aspect = .60, angle = .61;
+    Offset roll(Offset p) {
+      final dx = (p.dx - .5) * aspect, dy = p.dy - .5;
+      return Offset(
+        .5 + (dx * math.cos(angle) - dy * math.sin(angle)) / aspect,
+        .5 + dx * math.sin(angle) + dy * math.cos(angle),
+      );
+    }
+
+    final upright = MakeupFaceGeometry(regions, aspect: aspect);
+    final tilted = MakeupFaceGeometry(
+      regions.map((key, points) => MapEntry(key, points.map(roll).toList())),
+      aspect: aspect,
+    );
+    for (final part in [
+      MakeupPart.blush,
+      MakeupPart.shadow,
+      MakeupPart.liner,
+      MakeupPart.lashes,
+    ]) {
+      final current = makeupPoints(upright, MakeupLook.evening.design, part);
+      final rotated = makeupPoints(tilted, MakeupLook.evening.design, part);
+      expect(current, isNotEmpty);
+      for (var i = 0; i < current.length; i++) {
+        expect((rotated[i] - roll(current[i])).distance, lessThan(.00001));
+      }
+    }
+  });
 
   test(
     'face tracking eases jitter and discards old geometry across a long gap',

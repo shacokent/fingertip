@@ -1,19 +1,21 @@
 import 'dart:async';
-import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
-import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 import '../models/nail_models.dart';
+import '../models/nail_sets.dart';
+import '../widgets/nail_set_browser.dart';
 import '../models/diy_models.dart';
 import '../services/diy_library.dart';
+import '../services/local_works.dart';
 import '../services/nail_favorites.dart';
 import '../services/nail_mask_edit.dart';
 import '../services/nail_renderer.dart';
 import '../widgets/inline_style_browser.dart';
 import '../widgets/nail_plan_rail.dart';
+import '../widgets/nail_comparison.dart';
 import '../widgets/photo_viewport.dart';
 import 'diy_studio_page.dart';
 
@@ -67,7 +69,7 @@ class _TryOnLook {
 
 typedef _TryOnPlan = ({String name, _TryOnLook look});
 
-enum _EditorTool { styles, finish, edges }
+enum _EditorTool { styles, sets, finish, edges }
 
 class _Snapshot {
   _Snapshot(
@@ -91,6 +93,9 @@ class _EditorPageState extends State<EditorPage> {
   Map<int, NailStyle> _styles = {};
   Map<int, double> _coatAmounts = {};
   final _history = <_Snapshot>[];
+  final _redo = <_Snapshot>[];
+  int? _compareWith;
+  bool get _comparing => _compareWith != null;
   late Map<int, _TryOnPlan> _plans;
   int _activePlanId = 1, _nextPlanId = 2;
   Set<int> _confirmedEdges = {};
@@ -189,6 +194,7 @@ class _EditorPageState extends State<EditorPage> {
   }
 
   void _record(_Snapshot snapshot) {
+    _redo.clear();
     _history.add(snapshot);
     if (_history.length > 30) _history.removeAt(0);
   }
@@ -254,6 +260,9 @@ class _EditorPageState extends State<EditorPage> {
           _record(snapshot);
           plans.remove(previous);
         }
+        // Tapping the left plan makes it the editable side. Keep the pair
+        // visible unless the other plan was explicitly deleted.
+        if (_compareWith == id) _compareWith = removeCurrent ? 0 : previous;
         _plans = plans;
         _activePlanId = id;
         _applyLook(target.look, matchSelectedNail: true);
@@ -336,9 +345,11 @@ class _EditorPageState extends State<EditorPage> {
     _applyLook(_plans[_activePlanId]!.look, matchSelectedNail: true);
   }
 
-  Future<void> _undo() async {
-    if (_history.isEmpty || _editingLocked || _fitting) return;
-    final snapshot = _history.last;
+  Future<void> _restore({bool redo = false}) async {
+    final from = redo ? _redo : _history;
+    final to = redo ? _history : _redo;
+    if (from.isEmpty || _editingLocked || _fitting) return;
+    final snapshot = from.last;
     _maskGeneration++;
     _styleGeneration++;
     setState(() {
@@ -353,8 +364,20 @@ class _EditorPageState extends State<EditorPage> {
       }
       if (!mounted) return;
       setState(() {
-        _history.removeLast();
+        to.add(
+          _Snapshot(_nails, _confirmedEdges, _capturePlans(), _activePlanId),
+        );
+        from.removeLast();
+        if (_comparing &&
+            (_compareWith == snapshot.activePlanId ||
+                !snapshot.plans.containsKey(_compareWith) ||
+                _plans[_compareWith]?.look !=
+                    snapshot.plans[_compareWith]?.look ||
+                !_sameGeometry(snapshot.nails))) {
+          _compareWith = 0;
+        }
         _nails = List.of(snapshot.nails);
+        if (!_nails.any((n) => n.enabled)) _compareWith = null;
         _confirmedEdges = Set.of(snapshot.confirmedEdges);
         _plans = Map.of(snapshot.plans);
         _activePlanId = snapshot.activePlanId;
@@ -367,10 +390,67 @@ class _EditorPageState extends State<EditorPage> {
         _resetMaskEditing(_selectedNail);
       });
     } catch (_) {
-      if (mounted) _message('这次撤销未完成，请再试一次。');
+      if (mounted) _message('这次操作未完成，请再试一次。');
     } finally {
       if (mounted) setState(() => _restoring = false);
     }
+  }
+
+  bool _sameGeometry(List<NailRegion> other) =>
+      other.length == _nails.length &&
+      other.indexed.every((e) => identical(_nails[e.$1], e.$2));
+
+  Future<ui.Image> _renderReference(int id) {
+    final look = _plans[id]!.look;
+    // A shared, newly added nail might not have an explicit style in this plan yet.
+    return _renderer!.export(
+      _nails,
+      {
+        for (final nail in _nails)
+          nail.id: look.styles[nail.id] ?? look.currentStyle,
+      },
+      look.gloss,
+      coatAmounts: {
+        for (final nail in _nails)
+          nail.id: look.coatAmounts[nail.id] ?? look.handCoatAmount,
+      },
+      lightDirection: look.lightDirection,
+    );
+  }
+
+  void _toggleComparison() {
+    if (_comparing) {
+      setState(() => _compareWith = null);
+      return;
+    }
+    if (_planBlocked || _original || _adjust) return;
+    setState(() {
+      _compareWith =
+          _plans.keys.where((id) => id != _activePlanId).lastOrNull ?? 0;
+    });
+  }
+
+  void _applyArrangement(Map<int, NailStyle> styles) {
+    if (_planBlocked || styles.isEmpty) return;
+    final first = styles.values.first;
+    if (styles.entries.every((e) => e.value == _styles[e.key])) return;
+    _remember();
+    setState(() {
+      _styles = {..._styles, ...styles};
+      _currentStyle = first;
+      _all = true;
+      _selected = null;
+      _coatGestureScope = null;
+    });
+  }
+
+  void _shiftArrangement() {
+    final visible = NailSet.ordered(_nails);
+    _applyArrangement({
+      for (var i = 0; i < visible.length; i++)
+        visible[(i + 1) % visible.length].id:
+            _styles[visible[i].id] ?? _currentStyle,
+    });
   }
 
   Future<void> _chooseStyle(NailStyle style) async {
@@ -447,6 +527,8 @@ class _EditorPageState extends State<EditorPage> {
           _replacePlanStyle(saved.id, saved.style);
           // Old image revisions can be removed by library maintenance.
           _history.clear();
+          _redo.clear();
+          _compareWith = null;
         });
       }
       if (generation == _styleGeneration &&
@@ -498,6 +580,8 @@ class _EditorPageState extends State<EditorPage> {
         _replacePlanStyle(saved.id, fallback);
         _styleLoading = false;
         _history.clear();
+        _redo.clear();
+        _compareWith = null;
       });
     } catch (_) {
       if (mounted) _message('删除未完成，请稍后重试。');
@@ -555,9 +639,11 @@ class _EditorPageState extends State<EditorPage> {
     setState(() {
       _selected = hit?.id;
       if (hit != null) {
+        if (_tool == _EditorTool.sets) _tool = _EditorTool.styles;
         _all = false;
         _currentStyle = _styles[hit.id] ?? _currentStyle;
       }
+      if (hit == null && !_adjust) _all = true;
       _maskGeneration++;
       _resetMaskEditing(hit);
     });
@@ -717,43 +803,28 @@ class _EditorPageState extends State<EditorPage> {
       );
       final data = await output.toByteData(format: ui.ImageByteFormat.png);
       if (data == null) throw StateError('图片编码失败');
-      final dir = await getApplicationDocumentsDirectory();
-      final folder = Directory('${dir.path}/NailStudio');
-      await folder.create(recursive: true);
-      final file = File(
-        '${folder.path}/nail_${DateTime.now().millisecondsSinceEpoch}.png',
-      );
-      await file.writeAsBytes(data.buffer.asUint8List());
       if (!mounted) return;
-      if (share) {
-        final box = context.findRenderObject() as RenderBox?;
-        await SharePlus.instance.share(
-          ShareParams(
-            files: [XFile(file.path, mimeType: 'image/png')],
-            sharePositionOrigin: box == null
-                ? null
-                : box.localToGlobal(Offset.zero) & box.size,
-          ),
-        );
-      } else {
-        await showDialog<void>(
-          context: context,
-          builder: (context) => AlertDialog(
-            title: const Text('效果图已保存'),
-            content: Text(
-              '已保存至 App 本地文件，图片最长边为 1600 像素。\n\n${file.path}\n\n点击“导出”可通过系统分享保存到其他位置。',
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(context),
-                child: const Text('知道了'),
-              ),
-            ],
-          ),
-        );
-      }
-    } catch (e) {
-      if (mounted) _message('导出失败，请重试：$e');
+      await exportWork(
+        WorkKind.nails,
+        data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
+        share: !share
+            ? null
+            : (file) async {
+                if (!mounted) return;
+                final box = context.findRenderObject() as RenderBox?;
+                await SharePlus.instance.share(
+                  ShareParams(
+                    files: [XFile(file.path, mimeType: 'image/png')],
+                    sharePositionOrigin: box == null
+                        ? null
+                        : box.localToGlobal(Offset.zero) & box.size,
+                  ),
+                );
+              },
+      );
+      if (mounted && !share) _message('已保存到首页的「我的作品」');
+    } catch (_) {
+      if (mounted) _message('保存或分享失败，请重试。');
     } finally {
       output?.dispose();
       if (mounted) setState(() => _saving = false);
@@ -795,23 +866,57 @@ class _EditorPageState extends State<EditorPage> {
     final count = _nails.where((n) => n.enabled).length;
     return Scaffold(
       appBar: AppBar(
-        title: const Text('我的试戴'),
+        titleSpacing: 0,
+        title: const FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Text(
+            '我的试戴',
+            style: TextStyle(fontSize: 19, fontWeight: FontWeight.w600),
+          ),
+        ),
         actions: [
           IconButton(
             tooltip: '撤销',
             onPressed: _history.isEmpty || _editingLocked || _fitting
                 ? null
-                : _undo,
+                : () => _restore(),
             icon: const Icon(Icons.undo_rounded),
           ),
+          IconButton(
+            tooltip: '重做',
+            onPressed: _redo.isEmpty || _editingLocked || _fitting
+                ? null
+                : () => _restore(redo: true),
+            icon: const Icon(Icons.redo_rounded),
+          ),
+          if (!_adjust)
+            TextButton(
+              key: const ValueKey('compare-toggle'),
+              onPressed: count == 0 || _planBlocked || _original
+                  ? null
+                  : _toggleComparison,
+              child: Text(
+                _comparing ? '完成对比' : '滑动对比',
+                style: const TextStyle(
+                  fontWeight: FontWeight.w600,
+                  fontSize: 13,
+                ),
+              ),
+            ),
           PopupMenuButton<bool>(
             tooltip: '保存或导出',
             enabled: !_saveBlocked,
             icon: const Icon(Icons.ios_share_rounded),
             onSelected: (share) => _save(share: share),
-            itemBuilder: (_) => const [
-              PopupMenuItem(value: false, child: Text('保存到本机')),
-              PopupMenuItem(value: true, child: Text('导出')),
+            itemBuilder: (_) => [
+              PopupMenuItem(
+                value: false,
+                child: Text(_comparing ? '保存右侧方案' : '保存到本机'),
+              ),
+              PopupMenuItem(
+                value: true,
+                child: Text(_comparing ? '导出右侧方案' : '导出'),
+              ),
             ],
           ),
         ],
@@ -823,10 +928,10 @@ class _EditorPageState extends State<EditorPage> {
           top: false,
           child: _fitEditor(
             photo: Container(
-              margin: const EdgeInsets.symmetric(horizontal: 16),
+              margin: const EdgeInsets.symmetric(horizontal: 10),
               clipBehavior: Clip.antiAlias,
               decoration: BoxDecoration(
-                color: const Color(0xFFE9E4E1),
+                color: const Color(0xFFF1ECEA),
                 borderRadius: BorderRadius.circular(24),
               ),
               child: Stack(
@@ -911,45 +1016,73 @@ class _EditorPageState extends State<EditorPage> {
                       },
                     ),
                   ),
+                  if (_comparing && renderer != null)
+                    Positioned.fill(
+                      child: NailComparison(
+                        original: renderer.photo,
+                        transform: _photoTransform,
+                        labels: {
+                          0: '原图',
+                          for (final e in _plans.entries) e.key: e.value.name,
+                        },
+                        active: _activePlanId,
+                        reference: _compareWith!,
+                        onReference: (id) {
+                          if (!_planBlocked &&
+                              _comparing &&
+                              id != _activePlanId &&
+                              (id == 0 || _plans.containsKey(id))) {
+                            setState(() => _compareWith = id);
+                          }
+                        },
+                        renderReference: _renderReference,
+                        onError: () {
+                          setState(() => _compareWith = 0);
+                          _message('方案图片读取失败，已切换到原图。');
+                        },
+                      ),
+                    ),
                   if (_original)
                     Positioned(top: 12, left: 12, child: _tag('原始照片')),
-                  Positioned(
-                    key: const ValueKey('hold-original-preview'),
-                    bottom: 12,
-                    right: 12,
-                    child: Listener(
-                      onPointerDown: _holdOriginalPreview,
-                      onPointerUp: _releaseOriginalPreview,
-                      onPointerCancel: _releaseOriginalPreview,
-                      child: Semantics(
-                        label: '按住查看原图',
-                        button: true,
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 14,
-                            vertical: 11,
-                          ),
-                          decoration: BoxDecoration(
-                            color: Colors.white.withValues(alpha: .93),
-                            borderRadius: BorderRadius.circular(24),
-                          ),
-                          child: const Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(Icons.compare_rounded, size: 17),
-                              SizedBox(width: 6),
-                              Text('按住看原图'),
-                            ],
+                  if (!_comparing)
+                    Positioned(
+                      key: const ValueKey('hold-original-preview'),
+                      bottom: 12,
+                      right: 12,
+                      child: Listener(
+                        onPointerDown: _holdOriginalPreview,
+                        onPointerUp: _releaseOriginalPreview,
+                        onPointerCancel: _releaseOriginalPreview,
+                        child: Semantics(
+                          label: '按住查看原图',
+                          button: true,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 11,
+                            ),
+                            decoration: BoxDecoration(
+                              color: Colors.white.withValues(alpha: .93),
+                              borderRadius: BorderRadius.circular(24),
+                            ),
+                            child: const Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(Icons.compare_rounded, size: 17),
+                                SizedBox(width: 6),
+                                Text('按住看原图'),
+                              ],
+                            ),
                           ),
                         ),
                       ),
                     ),
-                  ),
                   if (_fitting && !_adding)
                     Positioned(left: 12, bottom: 64, child: _tag('正在重新贴合甲面…')),
                   Positioned(
                     right: 8,
-                    top: 6,
+                    top: _comparing ? null : 6,
+                    bottom: _comparing ? 6 : null,
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
@@ -981,6 +1114,21 @@ class _EditorPageState extends State<EditorPage> {
               ),
             ),
             plans: NailPlanRail(
+              swatches: {
+                for (final e in _plans.entries)
+                  e.key:
+                      (e.key == _activePlanId ? _styles : e.value.look.styles)
+                          .entries
+                          .where(
+                            (item) => _nails.any(
+                              (n) => n.enabled && n.id == item.key,
+                            ),
+                          )
+                          .map((e) => e.value.color)
+                          .toSet()
+                          .take(3)
+                          .toList(),
+              },
               plans: {
                 for (final entry in _plans.entries) entry.key: entry.value.name,
               },
@@ -1036,7 +1184,7 @@ class _EditorPageState extends State<EditorPage> {
           plans,
           tabs,
           SizedBox(
-            height: math.min(228, constraints.maxHeight * .36),
+            height: math.min(208, constraints.maxHeight * .36),
             child: scroll,
           ),
         ],
@@ -1047,6 +1195,7 @@ class _EditorPageState extends State<EditorPage> {
   void _setTool(_EditorTool tool) {
     if (_tool == tool || _editingLocked || _fitting) return;
     setState(() {
+      if (tool == _EditorTool.edges) _compareWith = null;
       _tool = tool;
       _adding = false;
       _refine = false;
@@ -1065,6 +1214,7 @@ class _EditorPageState extends State<EditorPage> {
       children: [
         for (final (tool, name, tooltip) in [
           (_EditorTool.styles, '款式', '选择款式'),
+          (_EditorTool.sets, '套系', '整手搭配'),
           (_EditorTool.finish, '效果', '调整效果'),
           (_EditorTool.edges, '甲缘', '微调甲面'),
         ])
@@ -1077,8 +1227,20 @@ class _EditorPageState extends State<EditorPage> {
                   key: ValueKey('nail-tool-${tool.name}'),
                   onPressed: _fitting ? null : () => _setTool(tool),
                   style: TextButton.styleFrom(
+                    textStyle: TextStyle(
+                      fontWeight: tool == _tool
+                          ? FontWeight.w700
+                          : FontWeight.w500,
+                      fontSize: 15,
+                    ),
+                    foregroundColor: tool == _tool
+                        ? const Color(0xFF803E50)
+                        : const Color(0xFF746568),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(13),
+                    ),
                     backgroundColor: tool == _tool
-                        ? const Color(0xFFF0E1E7)
+                        ? const Color(0xFFF6E4E7)
                         : Colors.transparent,
                     padding: const EdgeInsets.symmetric(horizontal: 4),
                     minimumSize: const Size(0, 42),
@@ -1107,40 +1269,82 @@ class _EditorPageState extends State<EditorPage> {
             style: Theme.of(context).textTheme.bodySmall,
           ),
         ),
-      if (!_adjust) _scopeControls(),
+      if (_tool == _EditorTool.finish)
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: Row(
+            children: [
+              _scopeControls(),
+              const Spacer(),
+              TextButton(
+                key: const ValueKey('reset-nail-finish'),
+                onPressed: _planBlocked || !_canChangeCoatAmount
+                    ? null
+                    : _resetFinish,
+                child: const Text('恢复默认'),
+              ),
+            ],
+          ),
+        ),
       switch (_tool) {
         _EditorTool.styles => _stylePanel(),
+        _EditorTool.sets => NailSetBrowser(
+          styles: [
+            for (final n in _nails)
+              if (n.enabled) _styles[n.id] ?? _currentStyle,
+          ],
+          enabled: count > 0 && !_planBlocked,
+          onApply: (set) => _applyArrangement(set.arrange(_nails)),
+          onShift: _shiftArrangement,
+        ),
         _EditorTool.finish => _finishPanel(),
         _EditorTool.edges => _edgeTools(),
       },
     ],
   );
 
-  Widget _scopeControls() => Padding(
-    padding: const EdgeInsets.symmetric(horizontal: 16),
-    child: Row(
-      children: [
+  void _resetFinish() {
+    _remember();
+    setState(() {
+      if (_all) {
+        _handCoatAmount = defaultNailCoatAmount;
+        _coatAmounts = {};
+      } else if (_selected case final id?) {
+        _coatAmounts = {..._coatAmounts, id: defaultNailCoatAmount};
+      }
+      _gloss = .65;
+      _lightDirection = defaultNailLightDirection;
+    });
+  }
+
+  Widget _scopeControls() => Row(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      for (final all in [true, false])
         ChoiceChip(
-          label: const Text('整手'),
-          selected: _all,
-          onSelected: (_) => setState(() {
-            _all = true;
-            _selected = null;
-          }),
-          visualDensity: VisualDensity.compact,
-        ),
-        const SizedBox(width: 6),
-        ChoiceChip(
-          label: const Text('单指'),
-          selected: !_all,
+          label: Text(all ? '整手' : '单指'),
+          selected: _all == all,
           onSelected: (_) {
-            setState(() => _all = false);
-            if (_selected == null) _message('点选照片中的甲面，再换款或调厚薄');
+            setState(() {
+              _all = all;
+              if (all) _selected = null;
+            });
+            if (!all && _selected == null) _message('点选照片中的甲面，再换款或调厚薄');
           },
+          showCheckmark: false,
+          shape: const StadiumBorder(),
+          padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 4),
+          labelPadding: const EdgeInsets.symmetric(horizontal: 10),
           visualDensity: VisualDensity.compact,
+          side: BorderSide.none,
+          labelStyle: TextStyle(
+            fontSize: 12,
+            color: _all == all ? Colors.white : const Color(0xFF625359),
+          ),
+          selectedColor: Theme.of(context).colorScheme.primary,
+          backgroundColor: Colors.transparent,
         ),
-      ],
-    ),
+    ],
   );
 
   Widget _edgeTools() => Column(
@@ -1185,6 +1389,7 @@ class _EditorPageState extends State<EditorPage> {
     children: [
       if (_styleLoading) const LinearProgressIndicator(minHeight: 2),
       InlineStyleBrowser(
+        scope: _scopeControls(),
         selectedStyle: _currentStyle,
         customStyles: _customStyles,
         favorites: widget.favorites,
@@ -1221,7 +1426,17 @@ class _EditorPageState extends State<EditorPage> {
                 ),
               ),
             ),
-            const Text('厚涂', style: TextStyle(fontSize: 12)),
+            SizedBox(
+              width: 60,
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerRight,
+                child: Text(
+                  '厚涂 ${(_activeCoatAmount * 100).round()}%',
+                  style: const TextStyle(fontSize: 12),
+                ),
+              ),
+            ),
           ],
         ),
       ),
@@ -1241,7 +1456,17 @@ class _EditorPageState extends State<EditorPage> {
                 },
               ),
             ),
-            const Text('亮面', style: TextStyle(fontSize: 12)),
+            SizedBox(
+              width: 60,
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerRight,
+                child: Text(
+                  '亮面 ${(_gloss * 100).round()}%',
+                  style: const TextStyle(fontSize: 12),
+                ),
+              ),
+            ),
           ],
         ),
       ),
@@ -1266,7 +1491,7 @@ class _EditorPageState extends State<EditorPage> {
             Semantics(
               label: '灯光来自$_lightDirectionLabel方',
               child: SizedBox(
-                width: 52,
+                width: 60,
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.end,
                   children: [

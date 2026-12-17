@@ -536,38 +536,61 @@ vec3 nailColor(vec2 uv, float trim) {
   return color;
 }
 
+const vec3 lumaWeights = vec3(0.2126, 0.7152, 0.0722);
+
+// Padded crops and partly hidden tips can be much narrower than their box.
+// Do not turn the contrast between skin and polish into a reflection.
+float plateLight(vec2 uv, vec2 photoUv, float fallback) {
+  float support = smoothstep(0.75, 1.0, texture(uMask, uv).a);
+  return mix(fallback, dot(texture(uPhoto, photoUv).rgb, lumaWeights), support);
+}
+
 void main() {
   vec2 p = FlutterFragCoord().xy;
   vec2 uv = p / uSize;
-  vec2 surfaceUv = uv;
-  if (uHasDesign > 0.5 && uHasWarp > 0.5) {
-    surfaceUv = texture(uWarp, uv).rg;
+  float mask = texture(uMask, uv).a;
+  if (mask <= 0.0) {
+    fragColor = vec4(0.0);
+    return;
   }
-  float rawMask = texture(uMask, uv).a;
-  // Tighten the transition while retaining a one-pixel soft boundary. This does
-  // not grow the mask into surrounding skin; geometric expansion is separate.
-  float mask = 1.0 - pow(1.0 - clamp(rawMask, 0.0, 1.0), 1.55);
+  // R/G address the curved artwork. B is measured from sidewall to
+  // sidewall on this mask row, independent of the crop or art dimensions.
+  vec3 warp = uHasWarp > 0.5 ? texture(uWarp, uv).rgb : vec3(uv, uv.x);
+  vec2 surfaceUv = warp.rg;
+  vec2 plate = vec2(warp.b, warp.g);
+  vec2 edge = abs(plate * 2.0 - 1.0);
   vec2 local = p - uSize * 0.5;
   float c = cos(uAngle), s = sin(uAngle);
   vec2 imagePos = uCenter + vec2(c * local.x - s * local.y, s * local.x + c * local.y);
   vec2 photoUv = imagePos / uPhotoSize;
   vec3 original = texture(uPhoto, photoUv).rgb;
-  vec3 weights = vec3(0.2126, 0.7152, 0.0722);
-  float luminance = dot(original, weights);
-  vec2 sampleX = vec2(c, s) * min(3.0, uSize.x * 0.045) / uPhotoSize;
-  vec2 sampleY = vec2(-s, c) * min(3.0, uSize.y * 0.03) / uPhotoSize;
-  float softLight = luminance * 0.40;
-  softLight += dot(texture(uPhoto, photoUv + sampleX).rgb, weights) * 0.15;
-  softLight += dot(texture(uPhoto, photoUv - sampleX).rgb, weights) * 0.15;
-  softLight += dot(texture(uPhoto, photoUv + sampleY).rgb, weights) * 0.15;
-  softLight += dot(texture(uPhoto, photoUv - sampleY).rgb, weights) * 0.15;
-  float side = abs(surfaceUv.x - 0.5) * 2.0;
-  float shading = clamp(0.72 + softLight * 0.43 - 0.075 * side * side, 0.66, 1.12);
-  float fineDetail = clamp(luminance - softLight, -0.12, 0.12) * 0.24;
+  float luminance = dot(original, lumaWeights);
+  // Look for a local light strip at the scale of this nail. Shorten the
+  // baseline near its edge to avoid borrowing contrast from adjacent skin.
+  vec2 span = min(vec2(0.18, 0.10), (1.0 - edge) * 0.31);
+  span = min(span, min(uv, 1.0 - uv));
+  vec2 sampleX = vec2(c, s) * span.x * uSize.x / uPhotoSize;
+  vec2 sampleY = vec2(-s, c) * span.y * uSize.y / uPhotoSize;
+  vec2 stepX = vec2(span.x, 0.0), stepY = vec2(0.0, span.y);
+  float left = plateLight(uv - stepX, photoUv - sampleX, luminance);
+  float right = plateLight(uv + stepX, photoUv + sampleX, luminance);
+  float top = plateLight(uv - stepY, photoUv - sampleY, luminance);
+  float bottom = plateLight(uv + stepY, photoUv + sampleY, luminance);
+  float softLight = luminance * 0.40 + (left + right + top + bottom) * 0.15;
+  // Rolls into shadow at the cuticle and sides without fading the pigment
+  // or tracing a uniform outline. Leave headroom for white and cream styles.
+  vec2 edge2 = edge * edge;
+  float roll = edge2.x * (0.145 + 0.075 * edge2.x) + 0.135 * edge2.y * edge2.y;
+  float shading = (0.79 + 0.26 * softLight) * (1.0 - roll);
+  float fineDetail = clamp(luminance - softLight, -0.10, 0.10) * 0.15;
   bool fineFrench = uHasDesign < 0.5 && uPattern > 25.5 && uPattern < 27.5;
-  // Map narrow tips to the same fitted outline as custom designs, keeping
-  // them visible on a photo whose nail outline fills less of the mask box.
-  vec2 patternUv = fineFrench && uHasWarp > 0.5 ? texture(uWarp, uv).rg : uv;
+  // Fit the smile line to the real tip even on a generously padded mask.
+  // Other artwork curves across the width without pinching at rounded ends.
+  bool french = fineFrench || (uPattern > 0.5 && uPattern < 1.5)
+      || (uPattern > 4.5 && uPattern < 6.5);
+  float across = uv.x * 2.0 - 1.0;
+  float arc = uv.x + 0.085 * across * (across * across - 1.0);
+  vec2 patternUv = french ? surfaceUv : vec2(arc, uv.y);
   float trim = fineFrench ? frenchTrim(patternUv) : 0.0;
   vec3 baseColor = nailColor(patternUv, trim);
   float designCoverage = 1.0;
@@ -596,11 +619,15 @@ void main() {
   // The binding converts the photograph's lamp angle into this nail's axes,
   // so differently rotated fingers share one lamp rather than independent ones.
   // Geometry UV, rather than DIY artwork UV, keeps light attached to the nail.
-  vec2 crown = (uv - vec2(0.5)) * vec2(1.60, 1.10);
+  vec2 crown = (plate - vec2(0.5)) * vec2(1.55, 1.10);
   vec3 normal = normalize(vec3(crown, sqrt(max(0.08, 1.0 - dot(crown, crown)))));
   vec3 lamp = normalize(vec3(cos(uLightDirection) * 0.72, sin(uLightDirection) * 0.72, 1.5));
   vec3 halfLight = normalize(lamp + vec3(0.0, 0.0, 1.0));
-  float highlight = pow(max(dot(normal, halfLight), 0.0), 38.0);
+  // A long, soft studio reflection follows the local crown. Keep its core
+  // narrow across the finger and let it taper along the smoother long axis.
+  vec2 offset = (normal.xy - halfLight.xy) * vec2(7.0, 3.3);
+  float lobe = dot(offset, offset);
+  float highlight = exp(-lobe) * 0.14 + exp(-lobe * 0.16) * 0.15;
   float directionalShade = dot(normal, lamp) - normal.z;
   color *= 1.0 + directionalShade * 0.12 * gloss;
   bool glitter = uHasDesign < 0.5 && uPattern > 2.5 && uPattern < 3.5;
@@ -609,9 +636,17 @@ void main() {
   if (velvet) color = velvetMaterial(color, uv, normal, halfLight, gloss);
   if (glitter) color = glitterMaterial(color, uv, normal, halfLight, gloss);
   if (magnetic) color = magneticMaterial(color, uv, normal, halfLight, gloss);
-  float photoSpecular = smoothstep(0.64, 0.98, softLight);
+  // Prefer a bright ridge with darker neighbors on both sides. Include a
+  // small contribution from the wider field for soft, wide reflections.
+  // An evenly pale base must not turn into a large white glare patch.
+  float ridge = luminance - min(max(left, right), max(top, bottom));
+  float contrast = mix(ridge, luminance - (left + right + top + bottom) * 0.25, 0.35);
+  float neutral = min(original.r, min(original.g, original.b));
+  float photoSpecular = smoothstep(0.57, 0.995, neutral)
+      * smoothstep(0.012, 0.138, contrast) * (1.0 - smoothstep(0.69, 0.94, max(edge.x, edge.y)));
   float coat = glitter ? 0.34 : (magnetic || velvet ? 0.27 : 1.0);
-  color = mix(color, vec3(1.0, 0.98, 0.96), (highlight * 0.23 + photoSpecular * 0.11) * gloss * coat);
+  float reflected = mix(highlight * coat, 0.56 + 0.26 * coat, photoSpecular);
+  color = mix(color, vec3(1.0, 0.98, 0.96), reflected * gloss);
   color = clamp(color, 0.0, 1.0);
   // Opaque polish fully covers the interior; jelly recipes retain translucency.
   float coverage = uCoverage >= 0.95 ? 1.0 : clamp(uCoverage, 0.0, 1.0);

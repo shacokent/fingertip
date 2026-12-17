@@ -89,13 +89,17 @@ class NailAnalysisEngine {
     final clock = Stopwatch()..start();
     onStage?.call('整理照片与方向');
     final photo = await compute(preparePhoto, raw);
-    final directory = await getTemporaryDirectory();
-    final path =
-        '${directory.path}/nail_${DateTime.now().microsecondsSinceEpoch}.png';
-    await File(path).writeAsBytes(photo.bytes, flush: true);
-    var hands = <HandObservation>[];
+    Directory? handCache;
+    final hands = <HandObservation>[];
     onStage?.call('定位手部与指尖');
     try {
+      // Only the native locator needs a file. Everything after it uses
+      // in-memory bytes, including manual refitting and final exports.
+      handCache = await (await getTemporaryDirectory()).createTemp(
+        'nail_input_',
+      );
+      final path = '${handCache.path}/hand.png';
+      await File(path).writeAsBytes(photo.bytes, flush: true);
       final result = await _handChannel.invokeMapMethod<String, dynamic>(
         'detectImage',
         {'path': path},
@@ -124,6 +128,14 @@ class NailAnalysisEngine {
       // a nail or ask the user to hold a prescribed pose.
     } on MissingPluginException {
       // Segmentation remains available without the optional hand locator.
+    } on FileSystemException {
+      // Continue from the in-memory photo when the cache is unavailable.
+    } finally {
+      try {
+        await handCache?.delete(recursive: true);
+      } on FileSystemException {
+        // The system may have already evicted the temporary directory.
+      }
     }
     onStage?.call('正在识别甲面');
     final prediction = await _segmentation.detectPhoto(
@@ -258,7 +270,6 @@ class NailAnalysisEngine {
     );
     clock.stop();
     return AnalysisResult(
-      imagePath: path,
       pngBytes: photo.bytes,
       width: photo.width,
       height: photo.height,

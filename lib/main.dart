@@ -9,9 +9,15 @@ void main() {
     yield LicenseEntryWithLineBreaks([
       'Nail segmentation model & sample',
     ], await rootBundle.loadString('assets/licenses/nail_model.txt'));
+    final notice = await rootBundle.loadString(
+      'assets/models/MEDIAPIPE_NOTICE.txt',
+    );
+    final license = await rootBundle.loadString(
+      'assets/models/MEDIAPIPE_LICENSE.txt',
+    );
     yield LicenseEntryWithLineBreaks([
       'Google MediaPipe Hand and Face Landmarker',
-    ], await rootBundle.loadString('assets/models/MEDIAPIPE_LICENSE.txt'));
+    ], '$notice\n\n$license');
   });
   runApp(const NailStudioApp());
 }
@@ -20,7 +26,7 @@ class NailStudioApp extends StatelessWidget {
   const NailStudioApp({super.key});
   @override
   Widget build(BuildContext context) {
-    const seed = Color(0xFF7A3F4E);
+    const seed = Color(0xFF803E50);
     return MaterialApp(
       title: '煜莹',
       debugShowCheckedModeBanner: false,
@@ -28,12 +34,15 @@ class NailStudioApp extends StatelessWidget {
         useMaterial3: true,
         colorScheme: ColorScheme.fromSeed(
           seedColor: seed,
+          primary: seed,
+          primaryContainer: const Color(0xFFF6E4E7),
+          onPrimaryContainer: const Color(0xFF6E3041),
           brightness: Brightness.light,
-          surface: const Color(0xFFF8F5F3),
+          surface: const Color(0xFFFCFAF9),
         ),
-        scaffoldBackgroundColor: const Color(0xFFF8F5F3),
+        scaffoldBackgroundColor: const Color(0xFFFCFAF9),
         appBarTheme: const AppBarTheme(
-          backgroundColor: Color(0xFFF8F5F3),
+          backgroundColor: Color(0xFFFCFAF9),
           surfaceTintColor: Colors.transparent,
           centerTitle: false,
         ),

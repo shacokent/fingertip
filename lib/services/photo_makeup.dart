@@ -8,6 +8,8 @@ import 'package:flutter/services.dart';
 import 'package:image/image.dart' as img;
 import 'package:path_provider/path_provider.dart';
 
+import 'photo_face_recovery.dart';
+
 part 'photo_makeup_rendering.dart';
 
 enum MakeupPart {
@@ -976,15 +978,49 @@ bool _hasMakeupContours(Map<String, List<Offset>> regions) =>
     (regions['eyeB']?.length ?? 0) >= 6 &&
     (regions['outerLips']?.length ?? 0) >= 6;
 
+/// Check the spacing of measured features, not just the number of landmark
+/// points. A failed fit can produce complete loops clustered on the nose.
+bool _usableFit(Map<String, List<Offset>> regions, double aspect, Map? face) {
+  if (!_hasMakeupContours(regions)) return false;
+  Offset center(String key) {
+    final p = _center(regions[key]!);
+    return Offset(p.dx, p.dy / aspect);
+  }
+
+  final a = center('eyeA'), b = center('eyeB');
+  final axis = a.dx <= b.dx ? b - a : a - b;
+  final separation = axis.distance;
+  if (separation < .018) return false;
+  final xs = regions['outline']!.map((p) => p.dx);
+  final width = xs.reduce(math.max) - xs.reduce(math.min);
+  if (width <= 0 || separation < .20 * width || separation > .83 * width) {
+    return false;
+  }
+  if (face?['rawBounds'] case {'width': num box}) {
+    if (!box.isFinite ||
+        box <= 0 ||
+        separation < .20 * box ||
+        separation > .75 * box) {
+      return false;
+    }
+  }
+  final mouth = center('outerLips') - (a + b) * .5;
+  final depth =
+      (axis.dx * mouth.dy - axis.dy * mouth.dx) / axis.distanceSquared;
+  final drift =
+      (axis.dx * mouth.dx + axis.dy * mouth.dy) / axis.distanceSquared;
+  return depth > .33 && depth < 2.35 && drift.abs() < .92;
+}
+
 MakeupFaceGeometry? makeupFaceGeometryFromNative(Map<Object?, Object?> frame) {
   if (frame['faceCount'] != 1) return null;
   final face = frame['face'];
   if (face is Map) {
+    if (face['geometrySource'] == 'visionFacePose') return null;
     final yaw = face['yaw'];
     if (yaw is num && (!yaw.isFinite || yaw.abs() > .58)) return null;
   }
   final regions = _readRegions(frame);
-  if (!_hasMakeupContours(regions)) return null;
   final width = frame['width'], height = frame['height'];
   final aspect =
       width is num &&
@@ -995,6 +1031,7 @@ MakeupFaceGeometry? makeupFaceGeometryFromNative(Map<Object?, Object?> frame) {
           height > 0
       ? (width / height).clamp(.3, 3.0)
       : 1.0;
+  if (!_usableFit(regions, aspect, face is Map ? face : null)) return null;
   final geometry = MakeupFaceGeometry._(
     regions,
     aspect,
@@ -1061,23 +1098,40 @@ Future<MakeupPhoto> prepareMakeupPhoto(String path) async {
   if (result?['width'] != photo.width || result?['height'] != photo.height) {
     throw const FormatException('照片方向无法确认，请重新选择。');
   }
-  final regions = _readRegions(result!);
-  if (!_hasMakeupContours(regions)) {
-    throw const FormatException('没看清眼睛或嘴唇，请换一张光线均匀的正面照片。');
-  }
+  final rawFace = result!['face'];
+  final face = rawFace is Map ? rawFace : null;
+  final aspect = photo.width / photo.height;
+  var regions = _readRegions(result);
   final codec = await ui.instantiateImageCodec(photo.png);
+  ui.Image? image;
   try {
-    return MakeupPhoto._(
-      (await codec.getNextFrame()).image,
-      regions,
-      _readSkinSample(result['skinSample']),
-    );
+    image = (await codec.getNextFrame()).image;
+    var tone = _readSkinSample(result['skinSample']);
+    if (face?['geometrySource'] == 'visionFacePose' ||
+        !_usableFit(regions, aspect, face)) {
+      // Never re-use the rejected points or take colour from a bad fit.
+      final mesh = Platform.isIOS && face != null
+          ? await recoverPhotoMesh(image, face)
+          : null;
+      regions = _readRegions({'makeupMesh': mesh});
+      if (!_usableFit(regions, aspect, face)) {
+        throw const FormatException('没看清眼睛或嘴唇，请换一张光线均匀的正面照片。');
+      }
+      tone = null;
+    }
+    final prepared = MakeupPhoto._(image, regions, tone);
+    image = null;
+    return prepared;
   } finally {
+    image?.dispose();
     codec.dispose();
   }
 }
 
-Future<String> saveMakeupPhoto(MakeupPhoto photo, MakeupDesign design) async {
+Future<Uint8List> encodeMakeupPhoto(
+  MakeupPhoto photo,
+  MakeupDesign design,
+) async {
   final width = photo.image.width, height = photo.image.height;
   final recorder = ui.PictureRecorder();
   paintMakeup(
@@ -1092,18 +1146,7 @@ Future<String> saveMakeupPhoto(MakeupPhoto photo, MakeupDesign design) async {
     try {
       final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
       if (bytes == null) throw StateError('无法导出妆造照片。');
-      final root = await getApplicationDocumentsDirectory();
-      final folder = await Directory(
-        '${root.path}/beauty_works',
-      ).create(recursive: true);
-      final output = File(
-        '${folder.path}/makeup_${DateTime.now().microsecondsSinceEpoch}.png',
-      );
-      await output.writeAsBytes(
-        bytes.buffer.asUint8List(bytes.offsetInBytes, bytes.lengthInBytes),
-        flush: true,
-      );
-      return output.path;
+      return bytes.buffer.asUint8List(bytes.offsetInBytes, bytes.lengthInBytes);
     } finally {
       image.dispose();
     }

@@ -15,3 +15,19 @@ retained there. MediaPipe native runtimes are separate dependencies whose
 upstream notices are also distributed by their package managers.
 
 This model estimates hand landmarks. It does not identify nail boundaries.
+
+MediaPipe Face Landmarker
+Original publisher: Google / The MediaPipe Authors.
+
+The Android app uses the unmodified face_landmarker.task bundle.
+For offline recovery of still photo landmarks on iOS, this project extracted
+face_landmarks_detector.tflite from the same bundle and converted the
+landmark and face-presence graph to ONNX (float32 weights, channels-first
+input, reshaped XYZ output and sigmoid presence). No retraining was done.
+See tool/convert_face_landmarks.py for the modifications. The original
+Apache License, Version 2.0 is included in MEDIAPIPE_LICENSE.txt.
+
+SHA-256 of the original face_landmarker.task:
+64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff
+SHA-256 of the converted face_landmarks.onnx:
+600b0fec54cdc2157cab20e6b0832116d42988fa149e9aa48e5f325f576ff6b1

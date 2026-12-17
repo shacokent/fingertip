@@ -1,10 +1,11 @@
 part of 'photo_makeup.dart';
 
-List<Offset> _sample(List<Offset> points, int count) {
+List<Offset> _sample(List<Offset> points, int count, {double aspect = 1}) {
   if (points.length < 2 || count < 2) return points;
   final distance = <double>[0];
   for (var i = 1; i < points.length; i++) {
-    distance.add(distance.last + (points[i] - points[i - 1]).distance);
+    final d = points[i] - points[i - 1];
+    distance.add(distance.last + Offset(d.dx * aspect, d.dy).distance);
   }
   if (distance.last == 0) return List.filled(count, points.first);
   var segment = 1;
@@ -23,25 +24,43 @@ Offset _center(List<Offset> points) =>
     points.fold(Offset.zero, (sum, p) => sum + p) / points.length.toDouble();
 
 class _Eye {
-  _Eye(this.loop, this.brow, this.onRight);
+  _Eye(this.loop, this.brow, this.onRight, this.axis, this.aspect);
   final List<Offset> loop, brow;
   final bool onRight;
+  final Offset axis;
+  final double aspect;
 
-  Offset get center => _center(loop);
-  double get width =>
-      loop.map((p) => p.dx).reduce(math.max) -
-      loop.map((p) => p.dx).reduce(math.min);
+  // Work in face coordinates. Screen-left is not the eye corner under roll.
+  double _along(Offset p) => p.dx * axis.dx + p.dy * axis.dy / aspect;
+  double _below(Offset p) => p.dy * axis.dx / aspect - p.dx * axis.dy;
+  late final Offset center = _center(loop);
+  late final int _left = _extreme(-1);
+  late final int _right = _extreme(1);
+  late final double width = _along(loop[_right]) - _along(loop[_left]);
 
-  List<Offset> arc({bool lower = false}) {
-    var left = 0, right = 0;
+  int _extreme(int sign) {
+    var best = 0;
     for (var i = 1; i < loop.length; i++) {
-      if (loop[i].dx < loop[left].dx) left = i;
-      if (loop[i].dx > loop[right].dx) right = i;
+      if (sign * _along(loop[i]) > sign * _along(loop[best])) best = i;
     }
+    return best;
+  }
+
+  late final _lids = _split();
+  late final double openness = _fade(
+    (_below(_center(_lids.$2)) - _below(_center(_lids.$1))) /
+        math.max(.00001, width),
+    .02,
+    .16,
+  );
+  List<Offset> arc({bool lower = false}) => lower ? _lids.$2 : _lids.$1;
+
+  (List<Offset>, List<Offset>) _split() {
+    if (_left == _right) return (loop, loop);
     List<Offset> walk(int direction) {
-      final points = <Offset>[loop[left]];
-      var i = left;
-      while (i != right) {
+      final points = <Offset>[loop[_left]];
+      var i = _left;
+      while (i != _right) {
         i = (i + direction) % loop.length;
         points.add(loop[i]);
       }
@@ -49,8 +68,8 @@ class _Eye {
     }
 
     final forward = walk(1), backward = walk(-1);
-    final forwardUpper = _center(forward).dy < _center(backward).dy;
-    return forwardUpper != lower ? forward : backward;
+    final forwardUpper = _below(_center(forward)) < _below(_center(backward));
+    return forwardUpper ? (forward, backward) : (backward, forward);
   }
 
   Offset corner(bool outer) {
@@ -62,23 +81,34 @@ class _Eye {
 List<_Eye> _eyes(MakeupFaceGeometry photo) {
   final a = photo.region('eyeA'), b = photo.region('eyeB');
   final browsA = photo.region('browA'), browsB = photo.region('browB');
-  if (a.isEmpty || b.isEmpty) return const [];
-  return _center(a).dx < _center(b).dx
-      ? [_Eye(a, browsA, false), _Eye(b, browsB, true)]
-      : [_Eye(b, browsB, false), _Eye(a, browsA, true)];
+  if (a.length < 2 || b.length < 2) return const [];
+  final span = _center(b) - _center(a);
+  final dir = _unit(Offset(span.dx * photo.aspect, span.dy));
+  final axis = dir == Offset.zero
+      ? const Offset(1, 0)
+      : dir.dx < 0
+      ? -dir
+      : dir;
+  return span.dx >= 0
+      ? [
+          _Eye(a, browsA, false, axis, photo.aspect),
+          _Eye(b, browsB, true, axis, photo.aspect),
+        ]
+      : [
+          _Eye(b, browsB, false, axis, photo.aspect),
+          _Eye(a, browsA, true, axis, photo.aspect),
+        ];
 }
 
 List<Offset> _controls(
   MakeupFaceGeometry photo,
   MakeupDesign design,
-  MakeupPart part,
-) {
-  final eyes = _eyes(photo);
+  MakeupPart part, [
+  List<_Eye>? resolvedEyes,
+]) {
+  final eyes = resolvedEyes ?? _eyes(photo);
   final style = design.layer(part).style;
-  final axis = eyes.length == 2
-      ? eyes[1].center - eyes[0].center
-      : const Offset(1, 0);
-  final right = _unit(Offset(axis.dx * photo.aspect, axis.dy));
+  final right = eyes.isEmpty ? const Offset(1, 0) : eyes.first.axis;
   final down = Offset(-right.dy, right.dx);
   Offset faceOffset(double eyeWidth, double along, double below) {
     final value = (right * along + down * below) * (eyeWidth * photo.aspect);
@@ -108,6 +138,7 @@ List<Offset> _controls(
         ..._sample(
           eye.arc(lower: part == MakeupPart.lashes && style == 5),
           5,
+          aspect: photo.aspect,
         ).asMap().entries.map((entry) {
           final t = math.sin(math.pi * entry.key / 4);
           final offset = switch (part) {
@@ -125,11 +156,11 @@ List<Offset> _controls(
       for (final eye in eyes)
         eye.center +
             faceOffset(
-              eye.width,
-              (eye.onRight ? 1 : -1) * (part == MakeupPart.concealer ? 0 : .43),
+              (eyes[0].width + eyes[1].width) * .5,
+              (eye.onRight ? 1 : -1) * (part == MakeupPart.concealer ? 0 : .39),
               switch (part) {
                 MakeupPart.concealer => .39,
-                MakeupPart.blush => .93,
+                MakeupPart.blush => 1.04,
                 MakeupPart.contour => 1.19,
                 _ => .68,
               },
@@ -142,8 +173,13 @@ List<Offset> makeupPoints(
   MakeupFaceGeometry photo,
   MakeupDesign design,
   MakeupPart part,
+) => _adjustedPoints(_controls(photo, design, part), design, part);
+
+List<Offset> _adjustedPoints(
+  List<Offset> points,
+  MakeupDesign design,
+  MakeupPart part,
 ) {
-  final points = _controls(photo, design, part);
   final offsets = design._points[part];
   if (offsets == null) return points;
   return [
@@ -178,6 +214,11 @@ Path _curve(List<Offset> points, {bool closed = false}) {
 Offset _unit(Offset vector) =>
     vector.distance > .0001 ? vector / vector.distance : Offset.zero;
 
+double _fade(double value, double start, double end) {
+  final t = ((value - start) / (end - start)).clamp(0.0, 1.0);
+  return t * t * (3 - 2 * t);
+}
+
 void _softOval(
   Canvas canvas,
   Offset center,
@@ -196,10 +237,13 @@ void _softOval(
     ..shader = RadialGradient(
       colors: [
         color.withValues(alpha: opacity),
-        color.withValues(alpha: opacity * .58),
+        color.withValues(alpha: opacity * .88),
+        color.withValues(alpha: opacity * .51),
+        color.withValues(alpha: opacity * .15),
+        color.withValues(alpha: opacity * .035),
         color.withValues(alpha: 0),
       ],
-      stops: const [0, .51, 1],
+      stops: const [0, .22, .50, .75, .89, 1],
     ).createShader(const Rect.fromLTWH(-1, -1, 2, 2));
   canvas.drawCircle(Offset.zero, 1, paint);
   paint.shader?.dispose();
@@ -234,10 +278,8 @@ void _warpEye(
       source.add(src);
       target.add(
         src +
-            Offset(
-              direction * width * .10 * effect.amount * envelope * envelope,
-              0,
-            ),
+            eye.axis *
+                (direction * width * .10 * effect.amount * envelope * envelope),
       );
       if (x < grid && y < grid) {
         final a = y * (grid + 1) + x, b = a + grid + 1;
@@ -271,9 +313,10 @@ void _drawLashes(
   Canvas canvas,
   List<Offset> controls,
   double width,
-  bool onRight,
+  _Eye eye,
   MakeupLayer effect,
 ) {
+  final onRight = eye.onRight;
   final lower = effect.style == 5;
   final count = switch (effect.style) {
     2 => 13,
@@ -289,8 +332,14 @@ void _drawLashes(
   if (!metrics.moveNext()) return;
   final curve = metrics.current;
   final outerDirection = onRight ? 1.0 : -1.0;
+  // Tuck the upper lash fan down on a blink. Anchor each strand's variation
+  // to its position on the lid, never to the current frame or screen pixels.
+  final lift = lower ? 1.0 : .30 + .70 * eye.openness;
+  final paint = Paint();
   for (var i = 1; i < count - 1; i++) {
-    final t = i / (count - 1);
+    final index = onRight ? i : count - i - 1;
+    final phase = math.sin(index * 2.4);
+    final t = (i + phase * outerDirection * .19) / (count - 1);
     final location = curve.getTangentForOffset(curve.length * t);
     if (location == null) continue;
     final towardOuter = onRight ? t : 1 - t;
@@ -298,23 +347,27 @@ void _drawLashes(
     final mid = math.sin(t * math.pi);
     final length =
         width *
+        lift *
+        (.79 + .12 * phase + .09 * math.cos(index * .91)) *
+        (.52 + .48 * _fade(towardOuter, 0, .32)) *
         (.55 + .45 * effect.amount) *
         switch (effect.style) {
           1 => .07 + .28 * math.pow(towardOuter, 1.5),
-          2 => .10 + .19 * mid * (i.isEven ? 1 : .44),
+          2 => .10 + .19 * mid * (index.isEven ? 1 : .44),
           3 => .13 + .25 * mid,
           4 => .08 + .31 * mid * mid,
           5 => .07 + .09 * mid,
-          6 => .11 + .25 * mid * (i % 3 == 0 ? .78 : 1),
+          6 => .11 + .25 * mid * (index % 3 == 0 ? .78 : 1),
           7 => .08 + .25 * math.pow(towardOuter, 1.6),
-          8 => .11 + .25 * mid * (i % 3 == 1 ? 1 : .56),
+          8 => .11 + .25 * mid * (index % 3 == 1 ? 1 : .56),
           9 => .07 + .09 * mid,
           _ => .09 + .15 * mid,
         };
     final root = location.position;
     final tangent = location.vector;
     final lashDirection = Offset(tangent.dy, -tangent.dx) * (lower ? -1 : 1);
-    final swept = (t - .5) * .64 + outerDirection * .17;
+    final swept =
+        (t - .5) * .48 + outerDirection * (.24 + .11 * math.sin(index * 1.53));
     final tip = root + (tangent * swept + lashDirection) * length;
     final middle =
         root + (tangent * swept * .19 + lashDirection * .58) * length;
@@ -346,9 +399,14 @@ void _drawLashes(
       ..close();
     canvas.drawPath(
       path,
-      Paint()
+      paint
         ..color = effect.color.withValues(
-          alpha: effect.amount * (lower ? .68 : .82),
+          alpha:
+              effect.amount *
+              (lower ? .59 : .76) *
+              (.55 + .45 * lift) *
+              (.84 + .16 * phase) *
+              (.50 + .50 * _fade(towardOuter, 0, .42)),
         ),
     );
   }
@@ -437,9 +495,12 @@ void _paintCosmetics(
     photoRect.left + p.dx * photoRect.width,
     photoRect.top + p.dy * photoRect.height,
   );
-  List<Offset> points(MakeupPart part) =>
-      makeupPoints(photo, design, part).map(display).toList();
   final eyes = _eyes(photo);
+  List<Offset> points(MakeupPart part) => _adjustedPoints(
+    _controls(photo, design, part, eyes),
+    design,
+    part,
+  ).map(display).toList();
   final faceWidth = photo.faceWidth * photoRect.width;
   final outline = photo.region('outline').map(display).toList();
   Path skinMask(List<Offset> boundary) {
@@ -457,7 +518,7 @@ void _paintCosmetics(
       ? (display(eyes[1].center) - display(eyes[0].center)).direction
       : 0.0;
   final faceDown = Offset(-math.sin(eyeRoll), math.cos(eyeRoll));
-  final skin = skinMask(outline);
+  late final skin = skinMask(outline);
   for (final part in [
     MakeupPart.foundation,
     MakeupPart.concealer,
@@ -492,19 +553,41 @@ void _paintCosmetics(
       final (width, height, opacity) = switch (part) {
         MakeupPart.concealer => (.16, .075, .24),
         MakeupPart.contour => (.20, .085, .28),
-        MakeupPart.blush => (.20, .115, .41),
+        MakeupPart.blush => (.21, .135, .34),
         _ => (.135, .054, .25),
       };
       for (var i = 0; i < anchors.length; i++) {
+        final angle = eyeRoll + (i == 0 ? .29 : -.29);
+        // Scale the far cheek down with its measured eye during a turn.
+        final sideScale =
+            (2 *
+                    eyes[i].width /
+                    math.max(.0001, eyes.first.width + eyes.last.width))
+                .clamp(.68, 1.10);
         _softOval(
           canvas,
           anchors[i],
-          faceWidth * width,
+          faceWidth * width * sideScale,
           faceWidth * height,
-          eyeRoll + (i == 0 ? .29 : -.29),
+          angle,
           layer.color,
           opacity * layer.amount,
         );
+        if (part == MakeupPart.blush) {
+          // Sweep a translucent second wash up along the cheekbone.
+          final sweep = eyeRoll + (i == 0 ? .54 : -.54);
+          final outward =
+              Offset(math.cos(sweep), math.sin(sweep)) * (i == 0 ? -1 : 1);
+          _softOval(
+            canvas,
+            anchors[i] + outward * (faceWidth * .065 * sideScale),
+            faceWidth * .185 * sideScale,
+            faceWidth * .073,
+            sweep,
+            layer.color,
+            layer.amount * .14,
+          );
+        }
       }
       canvas.restore();
     }
@@ -541,22 +624,26 @@ void _paintCosmetics(
       final arc = anchors.sublist(i * 5, i * 5 + 5);
       if (width < 3) continue;
       if (part == MakeupPart.lashes) {
-        _drawLashes(canvas, arc, width, eye.onRight, layer);
+        _drawLashes(canvas, arc, width, eye, layer);
       } else if (part == MakeupPart.shadow) {
         canvas.save();
         canvas.clipPath(skin);
         for (var j = 0; j < arc.length; j++) {
-          final intensity = j == 0 || j == arc.length - 1
-              ? .13
-              : layer.style == 1 && j == (eye.onRight ? 3 : 1)
-              ? .40
-              : .22;
+          final outward = eye.onRight ? j : arc.length - 1 - j;
+          final intensity = switch (outward) {
+            0 => .042,
+            1 => .145,
+            2 => .215,
+            3 => layer.style == 1 ? .34 : .225,
+            _ => layer.style == 1 ? .16 : .09,
+          };
+          final tangent = arc[math.min(j + 1, 4)] - arc[math.max(j - 1, 0)];
           _softOval(
             canvas,
-            arc[j] - faceDown * (width * .038),
-            width * .27,
-            width * .18,
-            eyeRoll,
+            arc[j] - faceDown * (width * (.045 + .047 * (1 - eye.openness))),
+            width * (outward == 0 || outward == 4 ? .225 : .36),
+            width * (outward == 0 || outward == 4 ? .13 : .217),
+            tangent.direction,
             layer.color,
             layer.amount * intensity,
           );
@@ -603,19 +690,34 @@ void _paintCosmetics(
           shader.dispose();
         } else {
           final path = _curve(arc);
-          canvas.drawPath(path, stroke);
+          final outer = eye.onRight ? arc.last : arc.first;
+          final inner = eye.onRight ? arc.first : arc.last;
+          final ink = ui.Gradient.linear(
+            inner,
+            outer,
+            [
+              stroke.color.withValues(alpha: 0),
+              stroke.color.withValues(alpha: stroke.color.a * .56),
+              stroke.color,
+              stroke.color.withValues(alpha: stroke.color.a * .84),
+            ],
+            const [0, .25, .68, 1],
+          );
+          canvas.drawPath(path, stroke..shader = ink);
+          ink.dispose();
           if (layer.style != 0) {
-            final outer = eye.onRight ? arc.last : arc.first;
             final tip =
                 outer +
                 Offset(math.cos(eyeRoll), math.sin(eyeRoll)) *
                     (width * (eye.onRight ? 1 : -1) * .24 * layer.amount) -
                 faceDown *
                     (width * (layer.style == 1 ? .13 : .05) * layer.amount);
+            final start = outer - faceDown * (stroke.strokeWidth * .47);
+            final end = outer + faceDown * (stroke.strokeWidth * .53);
             final wing = Path()
-              ..moveTo(outer.dx, outer.dy - stroke.strokeWidth * .47)
+              ..moveTo(start.dx, start.dy)
               ..lineTo(tip.dx, tip.dy)
-              ..lineTo(outer.dx, outer.dy + stroke.strokeWidth * .53)
+              ..lineTo(end.dx, end.dy)
               ..close();
             canvas.drawPath(wing, Paint()..color = stroke.color);
           }
@@ -626,133 +728,245 @@ void _paintCosmetics(
 
   final lipstick = pigment(MakeupPart.lipstick);
   if (lipstick.amount > 0) {
-    final outer = points(MakeupPart.lipstick);
-    final left = outer.reduce((a, b) => a.dx < b.dx ? a : b);
-    final right = outer.reduce((a, b) => a.dx > b.dx ? a : b);
-    final across = _unit(right - left);
-    final down = Offset(-across.dy, across.dx);
-    double project(Offset p, Offset axis) => p.dx * axis.dx + p.dy * axis.dy;
-    (double, double) extent(List<Offset> values, Offset axis) {
-      final projected = values.map((p) => project(p, axis));
-      return (projected.reduce(math.min), projected.reduce(math.max));
-    }
-
-    final (leftEdge, rightEdge) = extent(outer, across);
-    final (topEdge, bottomEdge) = extent(outer, down);
-    final width = rightEdge - leftEdge, height = bottomEdge - topEdge;
-    if (width < 2 || height < 1) return;
-    final center =
-        across * ((leftEdge + rightEdge) / 2) +
-        down * ((topEdge + bottomEdge) / 2);
-    final angle = across.direction;
-    var lip = _curve(outer, closed: true);
-    final inner = photo.region('innerLips').map(display).toList();
-    if (inner.length >= 5) {
-      final (innerTop, innerBottom) = extent(inner, down);
-      if (innerBottom - innerTop > math.max(.4, height * .14)) {
-        lip = Path.combine(
-          PathOperation.difference,
-          lip,
-          _curve(inner, closed: true),
-        );
-      }
-    }
-    canvas.save();
-    canvas.clipPath(lip);
-    final color = lipstick.color;
-    if (lipstick.style == 2) {
-      _softOval(
-        canvas,
-        center + down * (height * .035),
-        width * .64,
-        height * .61,
-        angle,
-        color,
-        lipstick.amount * .63,
-      );
-    } else {
-      canvas.drawPath(
-        lip,
-        Paint()
-          ..color = color.withValues(alpha: lipstick.amount * .56)
-          ..maskFilter = MaskFilter.blur(
-            BlurStyle.normal,
-            math.max(.35, width * .018),
-          ),
-      );
-    }
-    _softOval(
+    _drawLipstick(
       canvas,
-      center + down * (height * .13),
-      width * .46,
-      height * .36,
-      angle,
-      color,
-      lipstick.amount * .12,
+      _lipContour(photo, design).map(display).toList(),
+      photo.region('innerLips').map(display).toList(),
+      Offset(math.cos(eyeRoll), math.sin(eyeRoll)),
+      lipstick,
+      photo._tone?.color,
     );
-    final sheen = switch (lipstick.style) {
-      1 => (.27, .13, .27),
-      3 => (.32, .20, .16),
-      4 => (.24, .075, .42),
-      5 => (.29, .14, .18),
-      _ => null,
-    };
-    if (sheen != null) {
-      final (wide, tall, strength) = sheen;
-      final sample = photo._tone?.color;
-      final light = sample == null ? 1.0 : (.60 + .40 * sample.g);
-      _softOval(
-        canvas,
-        center + down * (height * .24) - across * (width * .07),
-        width * wide,
-        height * tall,
-        angle,
-        Color.lerp(color, const Color(0xfffce0d1), .73)!,
-        lipstick.amount * strength * light,
-      );
-      if (lipstick.style == 4) {
-        _softOval(
-          canvas,
-          center + down * (height * .21) + across * (width * .16),
-          width * .09,
-          height * .059,
-          angle,
-          const Color(0xfffce9e0),
-          lipstick.amount * .24 * light,
+  }
+}
+
+// Keep the measured corners and cupid's bow between the editor's 12 handles.
+// Interpolate manual corrections along the same closed arc as _controls.
+List<Offset> _lipContour(MakeupFaceGeometry photo, MakeupDesign design) {
+  final contour = photo.region('outerLips');
+  final deltas = design._points[MakeupPart.lipstick];
+  if (deltas == null || contour.length < 3) return contour;
+  const count = 12;
+  final lengths = <double>[0];
+  for (var i = 0; i < contour.length; i++) {
+    lengths.add(
+      lengths.last + (contour[i] - contour[(i + 1) % contour.length]).distance,
+    );
+  }
+  if (lengths.last <= 0) return contour;
+  final edited = <Offset>[];
+  for (var i = 0; i < contour.length; i++) {
+    final start = lengths[i] * count / lengths.last;
+    final end = lengths[i + 1] * count / lengths.last;
+    final index = start.floor();
+    final delta = Offset.lerp(
+      deltas[index % count] ?? Offset.zero,
+      deltas[(index + 1) % count] ?? Offset.zero,
+      start - index,
+    )!;
+    edited.add(contour[i] + delta);
+    for (var j = index + 1; j < end; j++) {
+      final adjustment = deltas[j];
+      if (adjustment != null && j - start > .01 && end - j > .01) {
+        edited.add(
+          Offset.lerp(
+                contour[i],
+                contour[(i + 1) % contour.length],
+                (j - start) / (end - start),
+              )! +
+              adjustment,
         );
       }
-      if (lipstick.style == 5) {
-        final sparkle = Paint()
-          ..color = Color.lerp(
-            color,
-            const Color(0xffffeee2),
-            .84,
-          )!.withValues(alpha: lipstick.amount * .66 * light);
-        // Fixed lip-space points follow the mouth without shimmering in place.
-        for (final (x, y, radius) in const [
-          (-.31, -.12, .009),
-          (-.23, -.25, .014),
-          (-.13, -.18, .010),
-          (-.04, -.28, .013),
-          (.06, -.17, .009),
-          (.16, -.24, .015),
-          (.28, -.12, .010),
-          (-.28, .20, .011),
-          (-.19, .32, .016),
-          (-.10, .23, .010),
-          (.00, .36, .017),
-          (.11, .26, .012),
-          (.20, .31, .015),
-          (.29, .19, .010),
-        ]) {
-          canvas.drawCircle(
-            center + across * (width * x) + down * (height * y),
-            math.max(.37, width * radius),
-            sparkle,
-          );
-        }
+    }
+  }
+  return edited;
+}
+
+// Independent strips keep the mouth and teeth transparent even at small
+// apertures. Geometry is computed from landmarks only, never a camera readback.
+const _lipColumns = 33;
+const _lipRows = [0.0, .13, .31, .49, .63, .77, .91, 1.0];
+// Reuse the triangle order and keep the per-frame buffers packed.
+final _lipIndices = () {
+  final indices = <int>[];
+  for (var side = 0; side < 2; side++) {
+    for (var col = 0; col < _lipColumns - 1; col++) {
+      for (var row = 0; row < _lipRows.length - 1; row++) {
+        final a = (side * _lipColumns + col) * _lipRows.length + row;
+        final b = a + _lipRows.length;
+        indices.addAll([a, a + 1, b, b, a + 1, b + 1]);
       }
     }
-    canvas.restore();
   }
+  return ByteData(indices.length * 2).buffer.asUint16List()..setAll(0, indices);
+}();
+
+(double, double)? _crossSection(List<Offset> ring, double x) {
+  var top = double.infinity, bottom = double.negativeInfinity;
+  for (var i = 0; i < ring.length; i++) {
+    final a = ring[i], b = ring[(i + 1) % ring.length];
+    if ((a.dx > x) == (b.dx > x)) continue;
+    final y = a.dy + (b.dy - a.dy) * (x - a.dx) / (b.dx - a.dx);
+    top = math.min(top, y);
+    bottom = math.max(bottom, y);
+  }
+  return top <= bottom ? (top, bottom) : null;
+}
+
+void _drawLipstick(
+  Canvas canvas,
+  List<Offset> outline,
+  List<Offset> opening,
+  Offset faceRight,
+  MakeupLayer layer,
+  Color? skin,
+) {
+  if (outline.length < 3) return;
+  double dot(Offset p, Offset axis) => p.dx * axis.dx + p.dy * axis.dy;
+  final left = outline.reduce(
+    (a, b) => dot(a, faceRight) < dot(b, faceRight) ? a : b,
+  );
+  final right = outline.reduce(
+    (a, b) => dot(a, faceRight) > dot(b, faceRight) ? a : b,
+  );
+  final width = (right - left).distance;
+  if (width < 2) return;
+  final across = (right - left) / width, down = Offset(-across.dy, across.dx);
+  Offset local(Offset p) => Offset(dot(p - left, across), dot(p - left, down));
+  final outer = outline.map(local).toList();
+  final inner = opening.map(local).toList();
+  // Vision may only measure the central portion of a closed mouth. Extend
+  // the wet seam gently to both corners without extending the opening.
+  final first = inner.isEmpty
+      ? null
+      : inner.reduce((a, b) => a.dx < b.dx ? a : b);
+  final last = inner.isEmpty
+      ? null
+      : inner.reduce((a, b) => a.dx > b.dx ? a : b);
+  double seamAt(double x, double fallback) {
+    if (first != null && x < first.dx) return first.dy * x / first.dx;
+    if (last != null && x >= last.dx && last.dx < width) {
+      return last.dy * (width - x) / (width - last.dx);
+    }
+    return fallback;
+  }
+
+  final light = skin == null ? 1.0 : .60 + .40 * skin.g;
+  final (band, shine) = switch (layer.style) {
+    1 => (.32, .36),
+    3 => (.50, .19),
+    4 => (.21, .59),
+    5 => (.35, .22),
+    _ => (1.0, 0.0),
+  };
+  final upper = Color.lerp(layer.color, const Color(0xff1d080e), .115)!;
+  final lower = layer.color;
+  final gloss = Color.lerp(lower, const Color(0xffffe6d9), .80)!;
+  const count = _lipColumns * 2;
+  final size = count * _lipRows.length;
+  final vertices = Float32List(size * 2);
+  final colors = Int32List(size);
+  final upperRgb = upper.toARGB32() & 0xffffff;
+  final lowerRgb = lower.toARGB32() & 0xffffff;
+  for (var col = 0; col < _lipColumns; col++) {
+    final t = col / (_lipColumns - 1);
+    final x = t * width;
+    final (top, bottom) = _crossSection(outer, x) ?? (0.0, 0.0);
+    final seam = seamAt(x, top + (bottom - top) * .44);
+    final (a, b) = _crossSection(inner, x) ?? (seam, seam);
+    final corners = _fade(math.min(t, 1 - t), 0, .21);
+    final strength = layer.amount * corners;
+    for (var side = 0; side < 2; side++) {
+      final start = side == 0 ? top : bottom;
+      final stop = (side == 0 ? a : b).clamp(top, bottom);
+      for (var row = 0; row < _lipRows.length; row++) {
+        final u = _lipRows[row];
+        final i = (side * _lipColumns + col) * _lipRows.length + row;
+        vertices[i * 2] = x;
+        vertices[i * 2 + 1] = start + (stop - start) * u;
+        // Pigment recedes at the lip line, corners and wet contact seam.
+        // Keep local contrast and original lip texture even at full strength.
+        final coverage = layer.style == 2
+            ? .65 *
+                  _fade(u, 0, .72) *
+                  (.45 + .55 * _fade(math.min(t, 1 - t), .12, .42))
+            : .59 * _fade(u, 0, .31);
+        final alpha = strength * coverage * (1 - _fade(u, .78, 1));
+        var rgb = side == 0 ? upperRgb : lowerRgb;
+        if (side == 1 && shine > 0 && alpha > 0) {
+          final dx = (t - .435) / .265, dy = (u - .49) / band;
+          var reflection = 1 - _fade(dx * dx + dy * dy, 0, 1);
+          if (layer.style == 4) {
+            final sx = (t - .68) / .093, sy = (u - .56) / .19;
+            reflection += .57 * (1 - _fade(sx * sx + sy * sy, 0, 1));
+          }
+          if (reflection > 0) {
+            rgb =
+                Color.lerp(
+                  lower,
+                  gloss,
+                  reflection * shine * light,
+                )!.toARGB32() &
+                0xffffff;
+          }
+        }
+        colors[i] = (alpha * 255).round() << 24 | rgb;
+      }
+    }
+  }
+
+  canvas.save();
+  canvas.translate(left.dx, left.dy);
+  canvas.rotate(across.direction);
+  final mask = _curve(outer, closed: true);
+  canvas.clipPath(mask);
+  if (inner.length >= 3) {
+    final gap = Path()
+      ..fillType = PathFillType.evenOdd
+      ..addRect(mask.getBounds().inflate(1))
+      ..addPath(_curve(inner, closed: true), Offset.zero);
+    canvas.clipPath(gap);
+  }
+  final strips = ui.Vertices.raw(
+    ui.VertexMode.triangles,
+    vertices,
+    colors: colors,
+    indices: _lipIndices,
+  );
+  canvas.drawVertices(strips, BlendMode.dst, Paint());
+  strips.dispose();
+  if (layer.style == 5) {
+    final sparkle = Paint()
+      ..color = gloss.withValues(alpha: layer.amount * .49 * light);
+    // Place each fleck on its own lip, so opening the mouth cannot pull
+    // glitter onto the teeth. Coordinates stay constant across frames.
+    for (final (col, row, radius) in const [
+      (7, 3, .006),
+      (10, 5, .010),
+      (13, 2, .008),
+      (16, 4, .006),
+      (20, 3, .010),
+      (23, 5, .007),
+      (26, 3, .008),
+      (39, 4, .008),
+      (42, 2, .010),
+      (45, 4, .007),
+      (48, 3, .012),
+      (51, 5, .008),
+      (54, 3, .011),
+      (57, 4, .008),
+    ]) {
+      final index = col * _lipRows.length;
+      final height =
+          (vertices[2 * index + 1] -
+                  vertices[2 * (index + _lipRows.length - 1) + 1])
+              .abs();
+      final p = 2 * (index + row);
+      canvas.drawCircle(
+        Offset(vertices[p], vertices[p + 1]),
+        math.min(width * radius, height * .13),
+        sparkle,
+      );
+    }
+  }
+  canvas.restore();
 }

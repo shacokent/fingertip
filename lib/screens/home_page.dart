@@ -2,20 +2,28 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:image_picker/image_picker.dart';
 
+import '../widgets/studio_illustration.dart';
+import 'camera_page.dart';
 import 'live_makeup_page.dart';
 import 'nail_home_page.dart';
+import 'photo_makeup_page.dart';
+import 'works_page.dart';
 
-/// The brand chooser deliberately does not initialize either vision engine.
+/// No camera, face or hand session is started until the user chooses a source.
 class HomePage extends StatefulWidget {
-  const HomePage({super.key});
+  const HomePage({super.key, this.pickPhoto});
+
+  final Future<String?> Function(bool nails)? pickPhoto;
 
   @override
   State<HomePage> createState() => _HomePageState();
 }
 
 class _HomePageState extends State<HomePage> {
-  String? _version = '0.19.1';
+  String _version = '0.20.0';
+  bool _opening = false;
 
   @override
   void initState() {
@@ -32,151 +40,277 @@ class _HomePageState extends State<HomePage> {
         setState(() => _version = value.trim());
       }
     } on PlatformException {
-      // Metadata is optional on development hosts.
+      // Fall back to the version bundled with this source.
     } on MissingPluginException {
-      // Android and iOS register this channel.
+      // Only Android and iOS register this channel.
     }
   }
 
-  void _open(Widget page) {
-    Navigator.push<void>(context, MaterialPageRoute(builder: (_) => page));
+  Future<String?> _gallery(bool nails) async {
+    if (widget.pickPhoto case final pick?) return pick(nails);
+    final limit = nails ? 2000.0 : 2400.0;
+    return (await ImagePicker().pickImage(
+      source: ImageSource.gallery,
+      maxWidth: limit,
+      maxHeight: limit,
+      imageQuality: nails ? 95 : null,
+      requestFullMetadata: false,
+    ))?.path;
+  }
+
+  Future<void> _start({required bool nails, required bool camera}) async {
+    if (_opening) return;
+    _opening = true;
+    final nav = Navigator.of(context);
+    try {
+      if (camera && !nails) {
+        await nav.push<void>(
+          MaterialPageRoute(builder: (_) => const LiveMakeupPage()),
+        );
+        return;
+      }
+      final path = camera
+          ? await nav.push<String>(
+              MaterialPageRoute(builder: (_) => const CameraPage()),
+            )
+          : await _gallery(nails);
+      if (!mounted || path == null || ModalRoute.of(context)?.isCurrent != true) {
+        return;
+      }
+      await nav.push<void>(
+        MaterialPageRoute(
+          builder: (_) => nails
+              ? NailHomePage(path: path)
+              : PhotoMakeupPage(initialPath: path),
+        ),
+      );
+    } on PlatformException {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('无法打开照片，请检查权限后重试。')));
+      }
+    } finally {
+      _opening = false;
+    }
   }
 
   @override
   Widget build(BuildContext context) => Scaffold(
     backgroundColor: Colors.white,
     body: SafeArea(
-      child: Center(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 24),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 420),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Image.asset(
-                  'assets/branding/logo.jpg',
-                  width: 210,
-                  height: 210,
-                  fit: BoxFit.contain,
-                  filterQuality: FilterQuality.high,
-                  semanticLabel: '主页 Logo',
+      child: LayoutBuilder(
+        builder: (context, box) {
+          final compact = box.maxHeight < 700;
+          final logoSize = (box.maxHeight * .20).clamp(94.0, 176.0);
+          return SingleChildScrollView(
+            padding: EdgeInsets.symmetric(horizontal: compact ? 16 : 22),
+            child: Center(
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxWidth: 460,
+                  minHeight: box.maxHeight,
                 ),
-                const SizedBox(height: 36),
-                _module(
-                  key: const ValueKey('home-nails'),
-                  title: '美甲',
-                  subtitle: '换款试戴 · 自由 DIY',
-                  icon: Icons.back_hand_outlined,
-                  onTap: () => _open(const NailHomePage()),
-                ),
-                const SizedBox(height: 12),
-                _module(
-                  key: const ValueKey('home-beauty'),
-                  title: '美妆',
-                  subtitle: '实时试妆 · 妆造与美睫',
-                  icon: Icons.face_retouching_natural_outlined,
-                  onTap: () => _open(const LiveMakeupPage()),
-                ),
-                const SizedBox(height: 24),
-                Container(
-                  key: const ValueKey('home-privacy-notice'),
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(16),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFFAF7F6),
-                    borderRadius: BorderRadius.circular(16),
-                  ),
-                  child: const Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        '免责声明与隐私说明',
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                          color: Color(0xFF705860),
-                        ),
-                      ),
-                      SizedBox(height: 7),
-                      Text(
-                        '本应用完全离线运行，不联网，不收集或上传个人信息、照片及使用数据。'
-                        '照片、自拍效果和 DIY 作品由本应用在本机处理与保存。'
-                        '主动导出或分享的内容由您选择的应用处理。'
-                        '试戴效果仅供参考。',
-                        style: TextStyle(
-                          fontSize: 11,
-                          height: 1.7,
-                          color: Color(0xFF8D7C82),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                if (_version != null) ...[
-                  const SizedBox(height: 16),
-                  Text(
-                    '版本 $_version',
-                    key: const ValueKey('home-app-version'),
-                    style: const TextStyle(
-                      fontSize: 11,
-                      color: Color(0xFF9A8B90),
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    SizedBox(height: compact ? 8 : 20),
+                    Image.asset(
+                      'assets/branding/logo.jpg',
+                      width: logoSize,
+                      height: logoSize,
+                      fit: BoxFit.contain,
+                      filterQuality: FilterQuality.high,
+                      semanticLabel: '主页 Logo',
                     ),
-                  ),
-                ],
-              ],
+                    SizedBox(height: compact ? 10 : 24),
+                    _module(nails: true, compact: compact),
+                    const SizedBox(height: 14),
+                    _module(nails: false, compact: compact),
+                    const SizedBox(height: 8),
+                    TextButton.icon(
+                      key: const ValueKey('home-works'),
+                      onPressed: () {
+                        if (!_opening) {
+                          Navigator.of(context).push<void>(
+                            MaterialPageRoute(
+                              builder: (_) => const WorksPage(),
+                            ),
+                          );
+                        }
+                      },
+                      icon: const Icon(Icons.collections_outlined, size: 19),
+                      label: const Text('我的作品'),
+                    ),
+                    SizedBox(height: compact ? 6 : 20),
+                    const Divider(height: 1, color: Color(0xFFECE6E4)),
+                    const SizedBox(height: 15),
+                    Padding(
+                      key: const ValueKey('home-privacy-notice'),
+                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              const Icon(
+                                Icons.lock_outline,
+                                color: Color(0xFF77686D),
+                                size: 14,
+                              ),
+                              const SizedBox(width: 5),
+                              const Expanded(
+                                child: Text(
+                                  '免责声明与隐私说明',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: Color(0xFF5F5156),
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                              Text(
+                                '版本 $_version',
+                                key: const ValueKey('home-app-version'),
+                                style: const TextStyle(
+                                  fontSize: 11,
+                                  color: Color(0xFF77686D),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 7),
+                          const Text(
+                            '完全离线运行，不联网，不收集或上传照片及个人数据。作品仅保存在本机，主动分享的内容由所选应用处理。试戴效果仅供参考。',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              height: 1.65,
+                              color: Color(0xFF75686B),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 18),
+                  ],
+                ),
+              ),
             ),
-          ),
-        ),
+          );
+        },
       ),
     ),
   );
 
-  Widget _module({
-    required Key key,
-    required String title,
-    required String subtitle,
-    required IconData icon,
-    required VoidCallback onTap,
-  }) => Material(
-    key: key,
-    color: const Color(0xFFFAF4F2),
-    borderRadius: BorderRadius.circular(20),
-    child: InkWell(
-      borderRadius: BorderRadius.circular(20),
-      onTap: onTap,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 18),
-        child: Row(
-          children: [
-            Icon(icon, size: 28, color: const Color(0xFF7A3F4E)),
-            const SizedBox(width: 16),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+  Widget _module({required bool nails, required bool compact}) {
+    final accent = nails ? const Color(0xFF803E50) : const Color(0xFF78503E);
+    final name = nails ? 'nails' : 'beauty';
+    final padding = compact ? 14.0 : 18.0;
+    void capture() => _start(nails: nails, camera: true);
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(26),
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: nails
+              ? const [Color(0xFFFCF4F5), Color(0xFFF3DDE2)]
+              : const [Color(0xFFFCF7F0), Color(0xFFF4E4D5)],
+        ),
+      ),
+      child: Material(
+        color: Colors.transparent,
+        child: Padding(
+          padding: EdgeInsets.fromLTRB(padding, 8, padding, padding),
+          child: Column(
+            children: [
+              InkWell(
+                onTap: capture,
+                borderRadius: BorderRadius.circular(16),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 3,
+                          vertical: 8,
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              nails ? '美甲' : '美妆',
+                              style: TextStyle(
+                                fontSize: compact ? 22 : 25,
+                                fontWeight: FontWeight.w600,
+                                color: const Color(0xFF36262A),
+                                letterSpacing: 1.4,
+                              ),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              nails ? '换款试戴 · 自由 DIY' : '实时试妆 · 妆造与美睫',
+                              style: TextStyle(fontSize: 12, color: accent),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    StudioIllustration(nails: nails, width: compact ? 94 : 116),
+                  ],
+                ),
+              ),
+              SizedBox(height: compact ? 6 : 10),
+              Row(
                 children: [
-                  Text(
-                    title,
-                    style: const TextStyle(
-                      fontSize: 20,
-                      fontWeight: FontWeight.w600,
+                  Expanded(
+                    flex: 6,
+                    child: FilledButton.icon(
+                      key: ValueKey('home-$name'),
+                      onPressed: capture,
+                      style: FilledButton.styleFrom(
+                        shape: const StadiumBorder(),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 4,
+                          vertical: 10,
+                        ),
+                        backgroundColor: accent,
+                        minimumSize: const Size(0, 46),
+                        textStyle: const TextStyle(
+                          fontWeight: FontWeight.w600,
+                          fontSize: 14,
+                        ),
+                      ),
+                      icon: const Icon(Icons.camera_alt_outlined, size: 18),
+                      label: Text(nails ? '拍照试戴' : '实时试妆'),
                     ),
                   ),
-                  const SizedBox(height: 3),
-                  Text(
-                    subtitle,
-                    style: const TextStyle(
-                      fontSize: 12,
-                      color: Color(0xFF8D7C82),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    flex: 5,
+                    child: FilledButton.icon(
+                      key: ValueKey('home-$name-gallery'),
+                      onPressed: () => _start(nails: nails, camera: false),
+                      style: FilledButton.styleFrom(
+                        shape: const StadiumBorder(),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 4,
+                          vertical: 10,
+                        ),
+                        backgroundColor: const Color(0xEFFFFFFF),
+                        foregroundColor: accent,
+                        minimumSize: const Size(0, 46),
+                      ),
+                      icon: const Icon(Icons.photo_library_outlined, size: 18),
+                      label: const Text('相册'),
                     ),
                   ),
                 ],
               ),
-            ),
-            const Icon(Icons.chevron_right_rounded, color: Color(0xFF9A8B90)),
-          ],
+            ],
+          ),
         ),
       ),
-    ),
-  );
+    );
+  }
 }
