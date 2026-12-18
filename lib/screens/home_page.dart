@@ -25,7 +25,7 @@ class HomePage extends StatefulWidget {
 }
 
 class _HomePageState extends State<HomePage> {
-  String _version = '0.23.1';
+  String _version = '0.23.2';
   bool _opening = false;
 
   @override
@@ -108,7 +108,7 @@ class _HomePageState extends State<HomePage> {
       child: LayoutBuilder(
         builder: (context, box) {
           final compact = box.maxHeight < 700;
-          final logoSize = (box.maxHeight * .20).clamp(94.0, 176.0);
+          final logoSize = (box.maxHeight * .16).clamp(84.0, 140.0);
           return SingleChildScrollView(
             padding: EdgeInsets.symmetric(horizontal: compact ? 16 : 22),
             child: Center(
@@ -121,13 +121,27 @@ class _HomePageState extends State<HomePage> {
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
                     SizedBox(height: compact ? 8 : 20),
-                    Image.asset(
-                      'assets/branding/logo.jpg',
-                      width: logoSize,
-                      height: logoSize,
-                      fit: BoxFit.contain,
-                      filterQuality: FilterQuality.high,
-                      semanticLabel: '主页 Logo',
+                    DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF62283D),
+                        borderRadius: BorderRadius.circular(logoSize * .25),
+                      ),
+                      child: FractionalTranslation(
+                        // Center the ink within the PNG's uneven clear margins.
+                        translation: const Offset(.007, -.017),
+                        child: Image.asset(
+                          'assets/branding/logo.png',
+                          width: logoSize,
+                          height: logoSize,
+                          cacheWidth:
+                              (logoSize *
+                                      MediaQuery.devicePixelRatioOf(context))
+                                  .ceil(),
+                          fit: BoxFit.contain,
+                          filterQuality: FilterQuality.high,
+                          semanticLabel: '煜莹 Logo',
+                        ),
+                      ),
                     ),
                     SizedBox(height: compact ? 10 : 24),
                     _module(nails: true, compact: compact),

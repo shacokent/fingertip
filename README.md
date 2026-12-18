@@ -1,6 +1,10 @@
-# fingertip · 煜莹 v0.23.1
+# fingertip · 煜莹 v0.23.2
 
-版本 `0.23.1+37`，适用于 Android 和 iOS。试戴、识别与渲染都在设备上完成。两个入口都能直接从相册选图，只有选择拍照或实时试妆时才会启动相机。
+版本 `0.23.2+38`，适用于 Android 和 iOS。试戴、识别与渲染都在设备上完成。两个入口都能直接从相册选图，只有选择拍照或实时试妆时才会启动相机。
+
+## v0.23.2 金色玫瑰标志
+
+首页、Android 和 iOS 桌面图标统一使用金色玫瑰和酒红底。保留原图的倾角和手写笔画，安卓圆形图标也能完整显示签名。图标导出方法见[应用图标说明](assets/branding/ICON_DESIGN.md)。
 
 ## v0.23.1 甲缘与重拍
 
@@ -163,7 +167,7 @@ Android 在本机使用 CameraX 和 MediaPipe，iOS 在本机使用 AVFoundation
 
 v0.2 的识别改动旨在减少漏检，**不表示识别不全已经彻底解决**。v0.4 的预览反馈、v0.5 的款式扩充及 v0.6 的修边、局部补选均未替换指甲模型。过小、模糊、遮挡、侧拍、强反光和复杂背景仍可能导致漏检或误检；自动修边不是可靠甲缘保证，结果仍需要确认。
 
-应用图标主图位于 `assets/branding/app-icon.png`，为 1024×1024 不透明 PNG。Android 包含五组密度的传统图标及自适应图标，iOS 图标按 `AppIcon.appiconset/Contents.json` 导出；首页独立使用 `assets/branding/logo.jpg`。
+应用图标主图位于 `assets/branding/app-icon.png`，为 1024×1024 不透明 PNG。Android 包含五组密度的传统图标及自适应图标，iOS 图标按 `AppIcon.appiconset/Contents.json` 导出。首页使用 `assets/branding/logo.png`。
 
 ## 美甲功能
 
@@ -395,7 +399,7 @@ v0.2 在 9 张上游照片的同组实验口径中，平均 Dice 从约 **0.570 
 - 模型来源：[nngeek195/nail-segmentation-v1](https://huggingface.co/nngeek195/nail-segmentation-v1)，上游模型卡声明 MIT，数据声明原文保留在 `third_party/nail_model/`。
 - `assets/samples/hand.jpg` 来自上游 `nail_test_001636.jpg`，目前只保留为测试资源，**首页没有样本预览或示例入口**。
 - Android 的手部模型与许可保留在 `assets/models/`；iOS 使用系统 Vision，不引入 MediaPipe iOS Pod，以避免与 ONNX 静态推理依赖冲突。
-- Logo 使用用户提供的附件，保存在 `assets/branding/logo.jpg`，未通过生成式工具重新绘制。
+- Logo 使用用户提供的附件，保存在 `assets/branding/logo.png`，未通过生成式工具重新绘制。
 
 ## 本地处理与隐私
 

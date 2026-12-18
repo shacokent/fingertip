@@ -21,7 +21,7 @@ void main() {
     app.main();
     await tester.pumpAndSettle();
     await precacheImage(
-      const AssetImage('assets/branding/logo.jpg'),
+      tester.widget<Image>(find.byType(Image)).image,
       tester.element(find.byType(HomePage)),
     );
     await tester.pumpAndSettle();

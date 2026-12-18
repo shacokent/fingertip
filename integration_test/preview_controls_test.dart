@@ -35,7 +35,7 @@ void main() {
     expect(nativeVersion, matches(RegExp(r'^\d+\.\d+\.\d+$')));
     expect(find.text('版本 $nativeVersion'), findsOneWidget);
     await precacheImage(
-      const AssetImage('assets/branding/logo.jpg'),
+      tester.widget<Image>(find.byType(Image)).image,
       tester.element(find.byType(HomePage)),
     );
     await tester.pumpAndSettle();

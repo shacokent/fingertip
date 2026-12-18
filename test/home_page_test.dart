@@ -30,7 +30,9 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(Image), findsOneWidget);
     final logo = tester.widget<Image>(find.byType(Image));
-    expect((logo.image as AssetImage).assetName, 'assets/branding/logo.jpg');
+    final resized = logo.image as ResizeImage;
+    expect(resized.imageProvider, const AssetImage('assets/branding/logo.png'));
+    expect(logo.semanticLabel, '煜莹 Logo');
     expect(find.text('美甲'), findsOneWidget);
     expect(find.text('美妆'), findsOneWidget);
     expect(find.text('拍照试戴'), findsOneWidget);
