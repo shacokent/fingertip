@@ -23,6 +23,7 @@ class PhotoMakeupPage extends StatefulWidget {
     super.key,
     this.initialPath,
     this.fromCamera = false,
+    this.captureMirrored = false,
     this.draft,
     this.drafts,
     this.initialDesign = const MakeupDesign(),
@@ -36,6 +37,9 @@ class PhotoMakeupPage extends StatefulWidget {
 
   /// True only for a temporary shot taken from the live preview.
   final bool fromCamera;
+
+  /// Horizontal reflection of the viewfinder at shutter time.
+  final bool captureMirrored;
   final MakeupDraft? draft;
   final MakeupDrafts? drafts;
   final MakeupDesign initialDesign;
@@ -174,7 +178,10 @@ class _PhotoMakeupPageState extends State<PhotoMakeupPage>
             requestFullMetadata: false,
           ))?.path;
       if (!mounted || path == null) return;
-      final next = await prepareMakeupPhoto(path);
+      final next = await prepareMakeupPhoto(
+        path,
+        mirror: initialPath != null && _captured && widget.captureMirrored,
+      );
       if (!mounted) {
         next.dispose();
         return;
@@ -276,6 +283,20 @@ class _PhotoMakeupPageState extends State<PhotoMakeupPage>
       _design = design;
       _recipe = recipe;
       _original = false;
+    });
+  }
+
+  void _restoreOriginal() {
+    if (_blocked || _sliderStart != null) return;
+    setState(() {
+      _remember();
+      _finishPoints();
+      _design = const MakeupDesign();
+      _recipe = null;
+      _hold = null;
+      _original = false;
+      _comparing = false;
+      _notice = null;
     });
   }
 
@@ -747,6 +768,7 @@ class _PhotoMakeupPageState extends State<PhotoMakeupPage>
         recipe: _recipe,
         photo: photo,
         onChanged: _apply,
+        onRestore: _restoreOriginal,
         initialLashes: _part == MakeupPart.lashes,
         initialLashRight: _part == MakeupPart.lashes ? _initialEye : null,
         plan: _active,

@@ -1243,9 +1243,9 @@ MakeupFaceGeometry? makeupFaceGeometryFromNative(Map<Object?, Object?> frame) {
 }
 
 ({Uint8List png, int width, int height}) _normalizeMakeupPhoto(
-  Uint8List bytes,
+  ({Uint8List bytes, bool mirror}) source,
 ) {
-  final decoded = img.decodeImage(bytes);
+  final decoded = img.decodeImage(source.bytes);
   if (decoded == null) throw const FormatException('请选择 JPEG、PNG 或重新拍照。');
   var image = img
       .bakeOrientation(decoded)
@@ -1258,6 +1258,9 @@ MakeupFaceGeometry? makeupFaceGeometryFromNative(Map<Object?, Object?> frame) {
       interpolation: img.Interpolation.average,
     );
   }
+  // Both native cameras explicitly output unreflected stills. Reflect the
+  // upright pixels once so landmarks, one-eye edits, drafts and exports agree.
+  if (source.mirror) img.flipHorizontal(image);
   // Reconstruct RGB without retaining location or EXIF metadata.
   final pixels = Uint8List.fromList(
     image.getBytes(order: img.ChannelOrder.rgb),
@@ -1272,11 +1275,14 @@ MakeupFaceGeometry? makeupFaceGeometryFromNative(Map<Object?, Object?> frame) {
   return (png: img.encodePng(clean), width: clean.width, height: clean.height);
 }
 
-Future<MakeupPhoto> prepareMakeupPhoto(String path) async {
-  final photo = await compute(
-    _normalizeMakeupPhoto,
-    await File(path).readAsBytes(),
-  );
+Future<MakeupPhoto> prepareMakeupPhoto(
+  String path, {
+  bool mirror = false,
+}) async {
+  final photo = await compute(_normalizeMakeupPhoto, (
+    bytes: await File(path).readAsBytes(),
+    mirror: mirror,
+  ));
   final folder = await (await getTemporaryDirectory()).createTemp(
     'makeup_source_',
   );

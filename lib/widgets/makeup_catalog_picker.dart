@@ -32,6 +32,7 @@ class MakeupControls extends StatefulWidget {
     required this.design,
     required this.recipe,
     required this.onChanged,
+    this.onRestore,
     this.onStrengthStart,
     this.onStrengthEnd,
     this.photo,
@@ -52,6 +53,7 @@ class MakeupControls extends StatefulWidget {
   final MakeupDesign design;
   final MakeupRecipe? recipe;
   final void Function(MakeupDesign, MakeupRecipe?) onChanged;
+  final VoidCallback? onRestore;
   final VoidCallback? onStrengthStart, onStrengthEnd;
   final MakeupPhoto? photo;
   final ValueChanged<MakeupPart?>? onPartChanged;
@@ -89,9 +91,12 @@ class _MakeupControlsState extends State<MakeupControls> {
   MakeupLookGroup? _group = MakeupLookGroup.daily;
   int _shelfRevision = 0;
   bool? _eye;
-  final _mutedByPlan = <Object?, Map<(MakeupPart, bool?), MakeupLayer>>{};
+  // Keep hidden products with the immutable edit that muted them. Restoring
+  // the original clears the shelf, and Undo can recover the exact products
+  // without keeping discarded history or another plan's changes alive.
+  final _mutedByDesign = Expando<Map<(MakeupPart, bool?), MakeupLayer>>();
   Map<(MakeupPart, bool?), MakeupLayer> get _muted =>
-      _mutedByPlan.putIfAbsent(widget.plan, () => {});
+      _mutedByDesign[widget.design] ?? const {};
   MakeupLayer get _effect => _part == MakeupPart.lashes
       ? widget.design.lash(_eye == true)
       : widget.design.layer(_part);
@@ -114,17 +119,20 @@ class _MakeupControlsState extends State<MakeupControls> {
   void didUpdateWidget(MakeupControls oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.recipe != widget.recipe) _followSelection();
-    if (oldWidget.plan == widget.plan &&
-        widget.recipe != oldWidget.recipe &&
-        (widget.recipe?.id != null || widget.recipe?.preset != null)) {
-      _muted.clear();
+    final previous = _mutedByDesign[oldWidget.design];
+    if (previous == null ||
+        oldWidget.plan != widget.plan ||
+        _mutedByDesign[widget.design] != null) {
+      return;
     }
-    _muted.removeWhere((key, _) {
-      final current = key.$2 == null
-          ? widget.design.layer(key.$1)
-          : widget.design.lash(key.$2!);
-      return current.amount > 0;
-    });
+    // Carry a mute across changes to unrelated layers or point geometry.
+    final kept = Map.of(previous)
+      ..removeWhere((key, _) {
+        MakeupLayer layer(MakeupDesign design) =>
+            key.$2 == null ? design.layer(key.$1) : design.lash(key.$2!);
+        return !identical(layer(oldWidget.design), layer(widget.design));
+      });
+    if (kept.isNotEmpty) _mutedByDesign[widget.design] = kept;
   }
 
   void _followSelection() {
@@ -228,7 +236,6 @@ class _MakeupControlsState extends State<MakeupControls> {
   }
 
   void _select(MakeupRecipe? recipe) {
-    _muted.clear();
     _eye = null;
     final layers = recipe?.design ?? const MakeupDesign();
     widget.onChanged(widget.design.replaceLayers(layers), recipe);
@@ -308,18 +315,40 @@ class _MakeupControlsState extends State<MakeupControls> {
           gap: 0,
         ),
       ),
+      if (widget.onRestore != null) ...[
+        const SizedBox(height: 18, child: VerticalDivider(width: 6)),
+        Tooltip(
+          message: '还原当前妆效，可撤销',
+          child: TextButton(
+            key: const ValueKey('makeup-restore'),
+            style: TextButton.styleFrom(
+              minimumSize: const Size(48, 44),
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              padding: const EdgeInsets.symmetric(horizontal: 6),
+            ),
+            onPressed:
+                _enabled &&
+                    (widget.design.hasPigment ||
+                        widget.recipe != null ||
+                        _muted.isNotEmpty ||
+                        widget.design.manualEdits.isNotEmpty)
+                ? widget.onRestore
+                : null,
+            child: const Text('还原', style: TextStyle(fontSize: 14)),
+          ),
+        ),
+      ],
       Padding(
         padding: const EdgeInsets.only(right: 6),
-        child: TextButton.icon(
+        child: TextButton(
           key: const ValueKey('save-makeup-recipe'),
           style: TextButton.styleFrom(
             minimumSize: const Size(44, 44),
             tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            padding: const EdgeInsets.symmetric(horizontal: 8),
+            padding: const EdgeInsets.symmetric(horizontal: 6),
           ),
           onPressed: _enabled && widget.design.hasPigment ? _save : null,
-          icon: const Icon(Icons.bookmark_add_outlined, size: 19),
-          label: const Text('存妆容', style: TextStyle(fontSize: 13)),
+          child: const Text('存妆容', style: TextStyle(fontSize: 13)),
         ),
       ),
     ],
@@ -638,14 +667,16 @@ class _MakeupControlsState extends State<MakeupControls> {
           : part.label;
       void toggle() {
         final value = hidden ? layer : layer.copyWith(amount: 0);
+        final muted = Map.of(_muted);
         if (hidden) {
-          _muted.remove(key);
+          muted.remove(key);
         } else {
-          _muted[key] = layer;
+          muted[key] = layer;
         }
         final next = right == null
             ? design.setLayer(part, value)
             : design.setLash(right, value);
+        _mutedByDesign[next] = muted;
         widget.onChanged(next, next.hasPigment ? MakeupRecipe.mix(next) : null);
       }
 

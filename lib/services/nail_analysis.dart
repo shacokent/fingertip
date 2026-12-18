@@ -22,7 +22,7 @@ class PreparedPhoto {
   final Float32List tensor;
 }
 
-PreparedPhoto preparePhoto(Uint8List raw) {
+PreparedPhoto preparePhoto(Uint8List raw, {bool mirror = false}) {
   final decoded = img.decodeImage(raw);
   if (decoded == null) {
     throw const FormatException('无法读取这张图片，请选择 JPEG、PNG 或重新拍摄。');
@@ -41,6 +41,7 @@ PreparedPhoto preparePhoto(Uint8List raw) {
             interpolation: img.Interpolation.average,
           );
   }
+  if (mirror) img.flipHorizontal(image);
   final input = img.copyResize(
     image,
     width: 128,
@@ -64,6 +65,9 @@ PreparedPhoto preparePhoto(Uint8List raw) {
   );
 }
 
+PreparedPhoto _prepareShot(({Uint8List bytes, bool mirror}) shot) =>
+    preparePhoto(shot.bytes, mirror: shot.mirror);
+
 class NailAnalysisEngine {
   static const _handChannel = MethodChannel('offline_nail/hand_landmarker');
   final _segmentation = NailSegmentationEngine();
@@ -73,22 +77,24 @@ class NailAnalysisEngine {
 
   Future<AnalysisResult> analyze(
     Uint8List raw, {
+    bool mirror = false,
     void Function(String)? onStage,
   }) {
     if (_closed) return Future.error(StateError('识别引擎已关闭。'));
     if (_active != null) return Future.error(StateError('已有照片正在识别。'));
-    final task = _analyze(raw, onStage: onStage);
+    final task = _analyze(raw, mirror: mirror, onStage: onStage);
     _active = task;
     return task.whenComplete(() => _active = null);
   }
 
   Future<AnalysisResult> _analyze(
     Uint8List raw, {
+    required bool mirror,
     void Function(String)? onStage,
   }) async {
     final clock = Stopwatch()..start();
     onStage?.call('整理照片与方向');
-    final photo = await compute(preparePhoto, raw);
+    final photo = await compute(_prepareShot, (bytes: raw, mirror: mirror));
     Directory? handCache;
     final hands = <HandObservation>[];
     onStage?.call('定位手部与指尖');

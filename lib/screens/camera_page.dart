@@ -11,7 +11,9 @@ import '../services/camera_preview_geometry.dart';
 import '../services/nail_segmentation.dart';
 import '../widgets/live_nail_overlay.dart';
 
-/// Returns the captured local file path; cancelling returns null.
+typedef NailCapture = ({String path, bool mirrored});
+
+/// Returns the local shot and the preview direction. Cancelling returns null.
 class CameraPage extends StatefulWidget {
   const CameraPage({super.key, this.previewEngine});
 
@@ -573,6 +575,10 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
           !identical(controller, _controller)) {
         return;
       }
+      // On devices without a rear camera, the plugin mirrors the front
+      // preview but still returns an unreflected photo.
+      final mirrored =
+          controller.description.lensDirection == CameraLensDirection.front;
       final photo = await controller.takePicture();
       if (!mounted ||
           !_isCurrent(cameraGeneration) ||
@@ -587,7 +593,9 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
           cameraGeneration == _cameraGeneration &&
           captureGeneration == _captureGeneration &&
           ModalRoute.of(context)?.isCurrent == true) {
-        Navigator.of(context).pop<String>(photo.path);
+        Navigator.of(
+          context,
+        ).pop<NailCapture>((path: photo.path, mirrored: mirrored));
       }
     } on CameraException {
       if (mounted && _isCurrent(cameraGeneration)) {
@@ -621,7 +629,7 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
     _resetFocus();
     _releaseCamera();
     unawaited(_closePreviewEngine());
-    Navigator.of(context).pop<String>();
+    Navigator.of(context).pop<NailCapture>();
   }
 
   void _releaseCamera({bool rebuild = true}) {
@@ -673,7 +681,7 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
         controller != null &&
         controller.value.isInitialized;
 
-    return PopScope<String>(
+    return PopScope<NailCapture>(
       onPopInvokedWithResult: (didPop, result) {
         if (didPop) {
           _closing = true;

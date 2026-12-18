@@ -25,7 +25,7 @@ class HomePage extends StatefulWidget {
 }
 
 class _HomePageState extends State<HomePage> {
-  String _version = '0.23.2';
+  String _version = '0.23.3';
   bool _opening = false;
 
   @override
@@ -73,11 +73,12 @@ class _HomePageState extends State<HomePage> {
         );
         return;
       }
-      final path = camera
-          ? await nav.push<String>(
+      final shot = camera
+          ? await nav.push<NailCapture>(
               MaterialPageRoute(builder: (_) => const CameraPage()),
             )
-          : await _gallery(nails);
+          : null;
+      final path = camera ? shot?.path : await _gallery(nails);
       if (!mounted ||
           path == null ||
           ModalRoute.of(context)?.isCurrent != true) {
@@ -86,7 +87,7 @@ class _HomePageState extends State<HomePage> {
       await nav.push<void>(
         MaterialPageRoute(
           builder: (_) => nails
-              ? NailHomePage(path: path)
+              ? NailHomePage(path: path, mirror: shot?.mirrored ?? false)
               : PhotoMakeupPage(initialPath: path),
         ),
       );

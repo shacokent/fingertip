@@ -10,9 +10,10 @@ import 'editor_page.dart';
 /// The picker and camera both land here. Keep a single route, so Back from
 /// editing takes the user straight home and cannot restart recognition.
 class NailHomePage extends StatefulWidget {
-  const NailHomePage({super.key, required this.path});
+  const NailHomePage({super.key, required this.path, this.mirror = false});
 
   final String path;
+  final bool mirror;
 
   @override
   State<NailHomePage> createState() => _NailHomePageState();
@@ -36,6 +37,7 @@ class _NailHomePageState extends State<NailHomePage> {
       if (!mounted) return;
       final result = await _engine.analyze(
         bytes,
+        mirror: widget.mirror,
         onStage: (stage) {
           if (mounted && stage != _stage) setState(() => _stage = stage);
         },
@@ -74,13 +76,16 @@ class _NailHomePageState extends State<NailHomePage> {
                 child: Center(
                   child: ClipRRect(
                     borderRadius: BorderRadius.circular(24),
-                    child: Image.file(
-                      File(widget.path),
-                      cacheWidth: 720,
-                      fit: BoxFit.contain,
-                      errorBuilder: (_, _, _) => const Icon(
-                        Icons.image_not_supported_outlined,
-                        size: 40,
+                    child: Transform.flip(
+                      flipX: widget.mirror,
+                      child: Image.file(
+                        File(widget.path),
+                        cacheWidth: 720,
+                        fit: BoxFit.contain,
+                        errorBuilder: (_, _, _) => const Icon(
+                          Icons.image_not_supported_outlined,
+                          size: 40,
+                        ),
                       ),
                     ),
                   ),

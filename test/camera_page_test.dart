@@ -6,8 +6,10 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:image/image.dart' as img;
 import 'package:offline_nail_demo/models/nail_models.dart';
 import 'package:offline_nail_demo/screens/camera_page.dart';
+import 'package:offline_nail_demo/services/nail_analysis.dart';
 import 'package:offline_nail_demo/services/nail_segmentation.dart';
 
 void main() {
@@ -81,13 +83,8 @@ void main() {
   testWidgets(
     'capture stops analysis, restarts after failure, and returns photo',
     (tester) async {
-      String? returnedPath;
-      await _open(
-        tester,
-        engine,
-        camera,
-        onReturn: (path) => returnedPath = path,
-      );
+      NailCapture? shot;
+      await _open(tester, engine, camera, onReturn: (result) => shot = result);
       camera.failCapture = true;
       await tester.tap(find.byType(FilledButton));
       await _until(tester, () => camera.streamStarts == 2);
@@ -110,9 +107,9 @@ void main() {
       expect(find.text('正在拍照…'), findsOneWidget);
       expect(camera.streamListening, isFalse);
       camera.captureGate!.complete(XFile('/test/nail-photo.jpg'));
-      await _until(tester, () => returnedPath != null);
+      await _until(tester, () => shot != null);
       await tester.pump(const Duration(milliseconds: 400));
-      expect(returnedPath, '/test/nail-photo.jpg');
+      expect(shot, (path: '/test/nail-photo.jpg', mirrored: false));
       expect(find.byType(CameraPage), findsNothing);
       expect(engine.closed, 1);
       expect(camera.events.where((event) => event == 'capture').length, 2);
@@ -153,6 +150,30 @@ void main() {
     expect(tester.takeException(), isNull);
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
+  testWidgets('front-only devices keep the nail preview direction', (
+    tester,
+  ) async {
+    camera.lens = CameraLensDirection.front;
+    NailCapture? shot;
+    await _open(tester, engine, camera, onReturn: (value) => shot = value);
+    await tester.tap(find.byType(FilledButton));
+    await _until(tester, () => shot != null);
+    expect(shot!.mirrored, isTrue);
+    final pattern = img.Image(width: 128, height: 128);
+    for (final p in pattern) {
+      if (p.x < 64) p.setRgb(255, 0, 0);
+    }
+    final bytes = img.encodePng(pattern);
+    final prepared = preparePhoto(bytes, mirror: shot!.mirrored);
+    final result = img.decodePng(prepared.bytes)!;
+    expect(result.getPixel(0, 0).r, 0);
+    expect(result.getPixel(127, 0).r, 255);
+    expect(prepared.tensor.first, -1);
+    expect(prepared.tensor[127], 1);
+    expect(preparePhoto(bytes).tensor.first, 1);
+    await _disposeTree(tester);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
   testWidgets(
     'system back during capture cleanup does not pop the previous page',
     (tester) async {
@@ -175,7 +196,7 @@ void main() {
       );
       await tester.pump();
       unawaited(
-        navigator.currentState!.push<String>(
+        navigator.currentState!.push<NailCapture>(
           PageRouteBuilder(
             pageBuilder: (_, animation, secondaryAnimation) =>
                 CameraPage(previewEngine: engine),
@@ -344,7 +365,12 @@ void main() {
     'capture cancels remaining metering and prevents new focus taps',
     (tester) async {
       String? returnedPath;
-      await _open(tester, engine, camera, onReturn: (p) => returnedPath = p);
+      await _open(
+        tester,
+        engine,
+        camera,
+        onReturn: (p) => returnedPath = p?.path,
+      );
       camera.focusGate = Completer<void>();
       camera.captureGate = Completer<XFile>();
       final surface = find.byKey(const ValueKey('camera-focus-surface'));
@@ -430,7 +456,7 @@ Future<void> _open(
   WidgetTester tester,
   _PreviewEngine engine,
   _Camera camera, {
-  ValueChanged<String?>? onReturn,
+  ValueChanged<NailCapture?>? onReturn,
 }) async {
   await tester.pumpWidget(
     MaterialApp(
@@ -438,7 +464,7 @@ Future<void> _open(
         builder: (context) => Scaffold(
           body: TextButton(
             onPressed: () async {
-              final path = await Navigator.of(context).push<String>(
+              final shot = await Navigator.of(context).push<NailCapture>(
                 PageRouteBuilder(
                   pageBuilder: (_, animation, secondaryAnimation) =>
                       CameraPage(previewEngine: engine),
@@ -446,7 +472,7 @@ Future<void> _open(
                   reverseTransitionDuration: Duration.zero,
                 ),
               );
-              onReturn?.call(path);
+              onReturn?.call(shot);
             },
             child: const Text('打开相机'),
           ),
@@ -593,11 +619,13 @@ class _Camera extends CameraPlatform {
   final focusCameraIds = <int>[];
   final exposureCameraIds = <int>[];
 
+  CameraLensDirection lens = CameraLensDirection.back;
+
   @override
   Future<List<CameraDescription>> availableCameras() async => [
-    const CameraDescription(
-      name: 'test-back',
-      lensDirection: CameraLensDirection.back,
+    CameraDescription(
+      name: 'test-camera',
+      lensDirection: lens,
       sensorOrientation: 90,
     ),
   ];

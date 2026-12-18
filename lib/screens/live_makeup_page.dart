@@ -377,6 +377,9 @@ class _LiveMakeupPageState extends State<LiveMakeupPage>
     final session = _session;
     final design = _design;
     final look = _look;
+    // The same lens can be flipped either way. Freeze its actual direction
+    // before stopping the camera or opening another route.
+    final captureMirrored = capture && _mirrored;
     setState(() => _busy = true);
     String? path;
     try {
@@ -413,6 +416,7 @@ class _LiveMakeupPageState extends State<LiveMakeupPage>
           builder: (_) => PhotoMakeupPage(
             initialPath: photoPath,
             fromCamera: capture,
+            captureMirrored: captureMirrored,
             initialDesign: design,
             initialRecipe: look,
             initialLashRight: lashRight,
@@ -490,6 +494,16 @@ class _LiveMakeupPageState extends State<LiveMakeupPage>
     _redo.clear();
   }
 
+  void _restoreOriginal() {
+    if (_busy || _closing || _sliderStart != null) return;
+    setState(() {
+      _remember((_design, _look));
+      _design = const MakeupDesign();
+      _look = null;
+      _compare = false;
+    });
+  }
+
   void _history(bool back) {
     final from = back ? _undo : _redo;
     if (_busy || _closing || _sliderStart != null || from.isEmpty) return;
@@ -551,6 +565,7 @@ class _LiveMakeupPageState extends State<LiveMakeupPage>
                   design: _design,
                   recipe: _look,
                   enabled: !_busy && !_closing,
+                  onRestore: _restoreOriginal,
                   adviceLabel: _error != null || !_supported ? '选图设计' : '拍照设计',
                   onLashAdvice: (right) async {
                     await _startLashes(right, advice: true);

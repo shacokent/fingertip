@@ -40,6 +40,9 @@ class _Camera {
   final sessions = <int>[];
   final lenses = <String>[];
   final captures = <File>[];
+  final reflections = {'front': true, 'rear': false};
+  final analyzed = <img.Image>[];
+  bool get mirrored => reflections[lenses.last]!;
   bool recognize = true;
   bool active = false;
 
@@ -48,12 +51,23 @@ class _Camera {
     'type': 'frame',
     'timestampMs': 100,
     'sessionId': session ?? sessions.last,
-    'mirrored': false,
+    'mirrored': mirrored,
   });
 
   File createShot() {
-    final file = File('${directory.path}/shot-${captures.length}.png');
-    file.writeAsBytesSync(img.encodePng(img.Image(width: 240, height: 320)));
+    // Sensor landscape, portrait EXIF. When upright, blue is on the left,
+    // red on the right. Mirroring before rotation would invert the wrong axis.
+    final file = File('${directory.path}/shot-${captures.length}.jpg');
+    final sensor = img.Image(width: 320, height: 240)
+      ..exif.imageIfd.orientation = 6;
+    for (final p in sensor) {
+      if (p.y < 120) {
+        p.setRgb(240, 10, 10);
+      } else {
+        p.setRgb(10, 10, 240);
+      }
+    }
+    file.writeAsBytesSync(img.encodeJpg(sensor));
     captures.add(file);
     return file;
   }
@@ -65,7 +79,10 @@ class _Camera {
         active = true;
         sessions.add(args!['sessionId'] as int);
         lenses.add(args['lens'] as String);
-        return {'mirrored': false, 'width': 240, 'height': 320};
+        return {'mirrored': mirrored, 'width': 240, 'height': 320};
+      case 'setPhotoPreviewDirection':
+        reflections[lenses.last] = args!['mirrored'] as bool;
+        return mirrored;
       case 'stop':
         active = false;
         return null;
@@ -75,7 +92,8 @@ class _Camera {
         return createShot().path;
       case 'analyzeImage':
         expect(active, isFalse);
-        expect(File(args!['path'] as String).existsSync(), isTrue);
+        final source = File(args!['path'] as String);
+        analyzed.add(img.decodePng(source.readAsBytesSync())!);
         return recognize ? _photo : {'faceCount': 0};
       default:
         throw MissingPluginException(call.method);
@@ -205,7 +223,35 @@ Future<void> _retakeLashes(
   await _previewAgain(t, camera);
 }
 
+void _expectDirection(img.Image image, {required bool mirrored}) {
+  expect((image.width, image.height), (240, 320));
+  expect(image.exif.imageIfd.hasOrientation, isFalse);
+  final left = image.getPixel(20, 60), right = image.getPixel(220, 60);
+  expect(left.r, mirrored ? greaterThan(200) : lessThan(30));
+  expect(right.b, mirrored ? greaterThan(200) : lessThan(30));
+}
+
 void main() {
+  testWidgets('both lenses follow the viewfinder through flips and retakes', (
+    t,
+  ) async {
+    final camera = _Camera();
+    await camera.open(t);
+    for (final rear in [false, true]) {
+      if (rear) await _tap(t, find.byTooltip('切换后摄'));
+      for (final flip in [false, true]) {
+        if (flip) await _tap(t, find.byTooltip('左右翻转取景'));
+        await _snap(t, camera);
+        expect(camera.lenses.last, rear ? 'rear' : 'front');
+        _expectDirection(camera.analyzed.last, mirrored: rear == flip);
+        await _tap(t, _retake);
+        await _until(t, find.text('请保持单人入镜'));
+      }
+    }
+    expect(camera.analyzed, hasLength(4));
+    await _close(t, camera);
+  });
+
   testWidgets(
     'saving before retake keeps edits, a saved draft has no camera action',
     (t) async {
@@ -222,6 +268,7 @@ void main() {
           builder: (_) => PhotoMakeupPage(
             initialPath: source.path,
             fromCamera: true,
+            captureMirrored: true,
             drafts: drafts,
           ),
         ),
@@ -234,6 +281,10 @@ void main() {
       await _until(t, find.text('取景页'));
       final saved = drafts.items.single;
       expect(saved.source.existsSync(), isTrue);
+      _expectDirection(
+        img.decodePng(saved.source.readAsBytesSync())!,
+        mirrored: true,
+      );
       expect(saved.source.path, isNot(source.path));
       expect(saved.session?.first.$1.hasPigment, isTrue);
       nav.push<void>(
@@ -247,6 +298,7 @@ void main() {
       );
       await _until(t, find.byType(MakeupControls));
       expect(_retake, findsNothing);
+      _expectDirection(camera.analyzed.last, mirrored: true);
       expect(find.byTooltip('更换照片'), findsOneWidget);
       expect(_controls(t).design.hasPigment, isTrue);
       await _close(t, camera);
@@ -317,6 +369,93 @@ void main() {
         expect(_controls(t).design, same(live));
       }
       expect(camera.captures, hasLength(5));
+      await _close(t, camera);
+    },
+  );
+  testWidgets('restore is one live edit and keeps the current camera', (
+    t,
+  ) async {
+    final camera = _Camera();
+    await camera.open(t);
+    t.view.physicalSize = const Size(320, 640);
+    await _tap(t, find.byTooltip('左右翻转取景'));
+    final mirror = camera.mirrored;
+    final restore = find.byKey(const ValueKey('makeup-restore'));
+    expect(t.widget<TextButton>(restore).onPressed, isNull);
+    await _tap(t, find.text('清透日常'));
+    await _tap(t, find.text('美睫'));
+    await _tap(t, find.text('画面右'));
+    await _tap(t, find.text('漫画束感'));
+    final look = _controls(t).design;
+    final recipe = _controls(t).recipe;
+    expect(look.hasSplitLashes, isTrue);
+    await _tap(t, find.text('对比原肤'));
+    await _tap(t, restore);
+    expect(find.text('查看妆效'), findsNothing);
+    expect(_controls(t).design.hasPigment, isFalse);
+    expect(_controls(t).design.hasSplitLashes, isFalse);
+    expect(_controls(t).recipe, isNull);
+    expect(t.widget<TextButton>(restore).onPressed, isNull);
+    await _tap(t, find.byTooltip('撤销'));
+    expect(_controls(t).design, same(look));
+    expect(_controls(t).recipe, same(recipe));
+    await _tap(t, find.byTooltip('重做'));
+    expect(_controls(t).design.hasPigment, isFalse);
+    expect(camera.mirrored, mirror);
+    expect(camera.sessions, hasLength(1));
+    expect(camera.active, isTrue);
+    await _close(t, camera);
+  });
+
+  testWidgets(
+    'restore in B exits comparison and preserves A, hidden products and manual edits on undo',
+    (t) async {
+      final camera = _Camera();
+      await camera.open(t);
+      await _tap(t, find.text('清透日常'));
+      await _snap(t, camera);
+      final planA = _controls(t).design;
+      final photo = _controls(t).photo;
+      await _tap(t, find.text('再试一版'));
+      _controls(t).onChanged(
+        planA.withManualEdits({
+          'lipstick': [
+            [0, .01, 0],
+          ],
+        }),
+        _controls(t).recipe,
+      );
+      await t.pump();
+      await _tap(t, find.text('已用'));
+      final foundation = find.byKey(const ValueKey('used-toggle-粉底'));
+      await _tap(t, foundation);
+      final planB = _controls(t).design;
+      expect(planB.manualEdits, isNotEmpty);
+      expect(find.text('恢复'), findsOneWidget);
+      await _tap(t, find.text('滑动对比'));
+      await _tap(t, find.text('还原'));
+      expect(find.byKey(const ValueKey('makeup-divider')), findsNothing);
+      expect(_controls(t).design.hasPigment, isFalse);
+      expect(_controls(t).design.manualEdits, isEmpty);
+      expect(foundation, findsNothing);
+      await _tap(t, find.text('A'));
+      expect(_controls(t).design, same(planA));
+      expect(find.text('恢复'), findsNothing);
+      await _tap(t, find.text('B'));
+      expect(foundation, findsNothing);
+      await _tap(t, find.byTooltip('撤销'));
+      expect(_controls(t).design, same(planB));
+      expect(find.text('恢复'), findsOneWidget);
+      await _tap(t, find.byTooltip('重做'));
+      expect(foundation, findsNothing);
+      await _tap(t, find.byTooltip('撤销'));
+      await _tap(t, find.text('唇妆'));
+      await _tap(t, find.text('微调'));
+      expect(_controls(t).editingPoints, isTrue);
+      await _tap(t, find.text('还原'));
+      expect(_controls(t).editingPoints, isFalse);
+      expect(_controls(t).photo, same(photo));
+      expect(camera.captures, hasLength(1));
       await _close(t, camera);
     },
   );
