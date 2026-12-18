@@ -345,7 +345,24 @@ class _LiveMakeupPageState extends State<LiveMakeupPage>
     }
   }
 
-  Future<void> _editPhoto({required bool capture, bool? lashRight}) async {
+  Future<void> _startLashes(bool? right, {bool advice = false}) async {
+    final gallery = _error != null || !_supported;
+    if (!gallery && (!_cameraAction || _tracking.value == null)) {
+      _message('请让一张清晰的正脸入镜，或从相册选择照片。');
+      return;
+    }
+    await _editPhoto(
+      capture: !gallery,
+      lashRight: right,
+      suggestLashes: advice,
+    );
+  }
+
+  Future<void> _editPhoto({
+    required bool capture,
+    bool? lashRight,
+    bool suggestLashes = false,
+  }) async {
     if (_busy ||
         _closing ||
         (capture && (!_cameraAction || _tracking.value == null))) {
@@ -392,6 +409,7 @@ class _LiveMakeupPageState extends State<LiveMakeupPage>
             initialDesign: design,
             initialRecipe: look,
             initialLashRight: lashRight,
+            initialLashAdvice: suggestLashes,
           ),
         ),
       );
@@ -523,14 +541,13 @@ class _LiveMakeupPageState extends State<LiveMakeupPage>
                   design: _design,
                   recipe: _look,
                   enabled: !_busy && !_closing,
+                  adviceLabel: _error != null || !_supported ? '选图设计' : '拍照设计',
+                  onLashAdvice: (right) async {
+                    await _startLashes(right, advice: true);
+                    return null;
+                  },
                   onLashStudio: (right) async {
-                    if (_cameraAction && _tracking.value != null) {
-                      await _editPhoto(capture: true, lashRight: right);
-                    } else if (_error != null || !_supported) {
-                      await _editPhoto(capture: false, lashRight: right);
-                    } else {
-                      _message('请让一张清晰的正脸入镜，或从相册选择照片。');
-                    }
+                    await _startLashes(right);
                     return null;
                   },
                   onStrengthStart: () => _sliderStart = (_design, _look),

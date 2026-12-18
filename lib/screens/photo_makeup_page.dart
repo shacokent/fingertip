@@ -13,6 +13,7 @@ import '../services/local_works.dart';
 import '../widgets/makeup_catalog_picker.dart';
 import '../widgets/makeup_focus.dart';
 import '../widgets/photo_viewport.dart';
+import 'lash_advisor_page.dart';
 import 'lash_studio_page.dart';
 import 'makeup_inspect_page.dart';
 
@@ -26,6 +27,7 @@ class PhotoMakeupPage extends StatefulWidget {
     this.initialLook,
     this.initialRecipe,
     this.initialLashRight,
+    this.initialLashAdvice = false,
   });
 
   final String? initialPath;
@@ -35,6 +37,7 @@ class PhotoMakeupPage extends StatefulWidget {
   final MakeupLook? initialLook;
   final MakeupRecipe? initialRecipe;
   final bool? initialLashRight;
+  final bool initialLashAdvice;
 
   @override
   State<PhotoMakeupPage> createState() => _PhotoMakeupPageState();
@@ -103,6 +106,9 @@ class _PhotoMakeupPageState extends State<PhotoMakeupPage>
   String? _error;
 
   bool _lashOpened = false;
+  late bool? _initialEye = widget.initialLashRight;
+  bool get _startInLashes =>
+      widget.initialLashRight != null || widget.initialLashAdvice;
   bool get _blocked => _busy || _saving || _storing;
 
   @override
@@ -195,7 +201,7 @@ class _PhotoMakeupPageState extends State<PhotoMakeupPage>
         _sliderStart = null;
         _controlsKey = GlobalKey();
         _beforePoints = null;
-        _part = initialPath == null || widget.initialLashRight == null
+        _part = initialPath == null || !_startInLashes
             ? MakeupPart.foundation
             : MakeupPart.lashes;
         _pointMode = false;
@@ -210,15 +216,17 @@ class _PhotoMakeupPageState extends State<PhotoMakeupPage>
           }
         });
       }
-      if (initialPath != null &&
-          !_lashOpened &&
-          widget.initialLashRight != null) {
+      if (initialPath != null && !_lashOpened && _startInLashes) {
         _lashOpened = true;
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted && _photo == next) {
             _beforeDetail = _viewport.value.clone();
             _zoom();
-            _openLash(widget.initialLashRight!);
+            if (widget.initialLashAdvice) {
+              _openAdvice(_initialEye, direct: true);
+            } else {
+              _openLash(widget.initialLashRight!);
+            }
           }
         });
       }
@@ -278,6 +286,40 @@ class _PhotoMakeupPageState extends State<PhotoMakeupPage>
       _recipe = preset;
       _original = false;
     });
+  }
+
+  Future<({bool? right})?> _openAdvice(
+    bool? right, {
+    bool direct = false,
+  }) async {
+    final photo = _photo;
+    if (photo == null || _blocked || _sliderStart != null) return null;
+    final base = _design;
+    final canFork = _second == null && base.hasPigment;
+    final proposal = await Navigator.of(context).push<LashProposal>(
+      MaterialPageRoute(
+        builder: (_) => LashAdvisorPage(
+          photo: photo,
+          base: base,
+          initialRight: right,
+          canFork: canFork,
+        ),
+      ),
+    );
+    if (!mounted || proposal == null || _photo != photo || _blocked) {
+      return null;
+    }
+    if (proposal.newPlan && canFork && _second == null) _switchPlan(true);
+    _finishPoints();
+    if (direct && proposal.onlyRight != _initialEye) {
+      _initialEye = proposal.onlyRight;
+      _controlsKey = GlobalKey();
+    }
+    _apply(
+      proposal.design,
+      proposal.design == base ? _recipe : MakeupRecipe.mix(proposal.design),
+    );
+    return (right: proposal.onlyRight);
   }
 
   Future<bool?> _openLash(bool right) async {
@@ -628,11 +670,11 @@ class _PhotoMakeupPageState extends State<PhotoMakeupPage>
         recipe: _recipe,
         photo: photo,
         onChanged: _apply,
-        initialLashRight: _part == MakeupPart.lashes
-            ? widget.initialLashRight
-            : null,
+        initialLashes: _part == MakeupPart.lashes,
+        initialLashRight: _part == MakeupPart.lashes ? _initialEye : null,
         plan: _active,
         onLashStudio: _openLash,
+        onLashAdvice: _openAdvice,
         onPartChanged: _selectPart,
         onStrengthStart: () => _sliderStart = (_design, _recipe),
         onStrengthEnd: _endStrength,

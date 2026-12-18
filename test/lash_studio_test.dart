@@ -344,6 +344,55 @@ void main() {
       }
     },
   );
+  testWidgets('shared lash controls retain individual shape and colour', (
+    t,
+  ) async {
+    final left = _look.lash(false);
+    final right = left.copyWith(
+      color: const Color(0xff683c35),
+      style: 0,
+      curl: 1.13,
+      sweep: .06,
+      length: .88,
+      amount: .48,
+    );
+    var design = _look.setLash(true, right);
+    await t.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            width: 390,
+            height: 232,
+            child: StatefulBuilder(
+              builder: (_, set) => MakeupControls(
+                initialLashes: true,
+                enabled: true,
+                recipe: null,
+                design: design,
+                onChanged: (value, _) => set(() => design = value),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    expect(find.text('各异'), findsOneWidget);
+    final slider = t.widget<Slider>(find.byType(Slider));
+    expect(slider.value, closeTo(.58, .0001));
+    slider.onChanged!(.75);
+    await t.pumpAndSettle();
+    expect(design.lash(true), right.copyWith(amount: .75));
+    expect(design.lash(false), left.copyWith(amount: .75));
+    expect(find.text('75%'), findsOneWidget);
+    await t.tap(find.text('漫画束感'));
+    await t.pumpAndSettle();
+    expect(design.lash(true), right.copyWith(style: 2, amount: .75));
+    expect(design.lash(false), left.copyWith(style: 2, amount: .75));
+    await t.tap(find.byTooltip('卸除美睫'));
+    await t.pumpAndSettle();
+    expect(design.lash(true), right.copyWith(style: 2, amount: 0));
+    expect(design.lash(false), left.copyWith(style: 2, amount: 0));
+  });
   testWidgets(
     'single-eye quick choices, applied layers and recipe remain consistent',
     (t) async {

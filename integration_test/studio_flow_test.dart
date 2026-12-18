@@ -11,6 +11,7 @@ import 'package:offline_nail_demo/services/photo_makeup.dart';
 import 'package:offline_nail_demo/services/makeup_drafts.dart';
 import 'package:offline_nail_demo/widgets/lash_stage.dart';
 import 'package:offline_nail_demo/screens/home_page.dart';
+import 'package:offline_nail_demo/screens/photo_makeup_page.dart';
 import 'package:offline_nail_demo/services/nail_renderer.dart';
 import 'package:offline_nail_demo/widgets/makeup_catalog_picker.dart';
 import 'package:path_provider/path_provider.dart';
@@ -138,6 +139,35 @@ void main() {
       await capture('nail-exit');
       await tap(key('nail-discard'));
       await tester.pumpAndSettle();
+      // Exercise the post-capture path with a known file. There is no
+      // camera sensor involved on the simulator.
+      final still = await pick(false);
+      navigator.push<void>(
+        MaterialPageRoute(
+          builder: (_) =>
+              PhotoMakeupPage(initialPath: still, initialLashAdvice: true),
+        ),
+      );
+      await until(key('advice-apply'));
+      expect(key('advice-fork'), findsNothing);
+      await tap(key('lash-target-right'));
+      await tap(key('advice-apply'));
+      await tap(find.text('漫画束感'));
+      final applied = tester
+          .widget<MakeupControls>(find.byType(MakeupControls))
+          .design;
+      expect(applied.lash(true).style, 2);
+      expect(applied.lash(false).amount, 0);
+      await tap(key('makeup-plan-add'));
+      await tap(key('open-lash-advice'));
+      await until(key('advice-apply'));
+      expect(key('advice-fork'), findsNothing);
+      await navigator.maybePop();
+      await tester.pumpAndSettle();
+      await navigator.maybePop();
+      await tester.pumpAndSettle();
+      await tap(key('photo-discard'));
+      await until(key('home-beauty-gallery'));
       await tester.tap(key('home-beauty-gallery'));
       await until(find.byType(MakeupControls));
       // Buttons can still work when the native detector returns two collapsed
@@ -163,6 +193,27 @@ void main() {
           tester.widget<MakeupControls>(find.byType(MakeupControls)).design;
       final initialRight = current().lash(true);
       await tap(find.text('美睫'));
+      final original = current();
+      await tap(key('open-lash-advice'));
+      await until(key('advice-apply'));
+      await capture('advice');
+      expect(key('lash-personalized'), findsOneWidget);
+      await tap(key('lash-goal-extend'));
+      await tap(key('lash-option-1'));
+      await tap(key('lash-target-right'));
+      await capture('single-eye');
+      await tap(key('advice-inspect'));
+      await capture('advice-compare');
+      await tap(key('inspect-close'));
+      await tap(key('advice-apply'));
+      expect(current().lash(false), original.lash(false));
+      expect(current().lash(true), isNot(initialRight));
+      expect(
+        current().layer(MakeupPart.lipstick),
+        original.layer(MakeupPart.lipstick),
+      );
+      await tap(find.byTooltip('撤销'));
+      expect(current(), original);
       await tap(find.text('画面左'));
       await tap(find.text('漫画束感'));
       expect(current().lash(false).style, 2);
@@ -236,7 +287,24 @@ void main() {
       await tap(key('inspect-close'));
       final lookA = current();
       expect(lookA.manualEdits, isNotEmpty);
-      await tap(key('makeup-plan-add'));
+      await tap(find.text('美睫'));
+      await tap(key('open-lash-advice'));
+      await until(key('advice-fork'));
+      await tap(key('lash-goal-volume'));
+      await tap(key('lash-target-both'));
+      await capture('volume');
+      await tap(key('advice-record'));
+      await capture('pro-record');
+      navigator.pop();
+      await tester.pumpAndSettle();
+      await tap(key('advice-fork'));
+      expect(current().manualEdits, lookA.manualEdits);
+      expect(current().lash(false), isNot(lookA.lash(false)));
+      await tap(key('makeup-plan-A'));
+      expect(current(), lookA);
+      await tap(key('makeup-plan-B'));
+      await tap(find.byTooltip('撤销'));
+      expect(current(), lookA);
       await tap(find.text('妆造'));
       await tap(find.text('日常'));
       await tap(find.text('清透日常'));

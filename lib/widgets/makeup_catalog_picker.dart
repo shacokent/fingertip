@@ -41,6 +41,9 @@ class MakeupControls extends StatefulWidget {
     this.onResetPoints,
     this.recipes,
     this.onLashStudio,
+    this.onLashAdvice,
+    this.adviceLabel = '智能设计',
+    this.initialLashes = false,
     this.initialLashRight,
     this.plan,
   });
@@ -56,6 +59,9 @@ class MakeupControls extends StatefulWidget {
   final VoidCallback? onTogglePoints, onResetPoints;
   final MakeupRecipes? recipes;
   final Future<bool?> Function(bool right)? onLashStudio;
+  final Future<({bool? right})?> Function(bool? right)? onLashAdvice;
+  final String adviceLabel;
+  final bool initialLashes;
   final bool? initialLashRight;
   final Object? plan;
 
@@ -97,7 +103,7 @@ class _MakeupControlsState extends State<MakeupControls> {
   @override
   void initState() {
     super.initState();
-    if (widget.initialLashRight != null) {
+    if (widget.initialLashes || widget.initialLashRight != null) {
       _section = _Section.lashes;
       _eye = widget.initialLashRight;
     }
@@ -231,10 +237,20 @@ class _MakeupControlsState extends State<MakeupControls> {
     }
   }
 
-  void _setLayer(MakeupLayer layer) {
-    final next = _part == MakeupPart.lashes && _eye != null
-        ? widget.design.setLash(_eye!, layer)
-        : widget.design.setLayer(_part, layer);
+  // Editing one shared attribute must never copy a different tilt, length
+  // or style from the screen-left eye over the screen-right eye.
+  void _changeLayer(MakeupLayer Function(MakeupLayer) update) {
+    var next = widget.design;
+    if (_part == MakeupPart.lashes) {
+      for (final side in [false, true]) {
+        if (_eye == null || _eye == side) {
+          next = next.setLash(side, update(next.lash(side)));
+        }
+      }
+      if (identical(next, widget.design)) return;
+    } else {
+      next = next.setLayer(_part, update(next.layer(_part)));
+    }
     widget.onChanged(next, next.hasPigment ? MakeupRecipe.mix(next) : null);
   }
 
@@ -490,17 +506,17 @@ class _MakeupControlsState extends State<MakeupControls> {
       ),
     );
     if (!mounted || item == null || !_enabled) return;
-    _setLayer(
-      _effect.copyWith(
+    _changeLayer(
+      (effect) => effect.copyWith(
         style: item,
-        amount: _effect.amount > 0 ? _effect.amount : .60,
+        amount: effect.amount > 0 ? effect.amount : .60,
       ),
     );
   }
 
   Widget _lashScope() {
     final effect = _effect;
-    return _catalogStrip([
+    final strip = _catalogStrip([
       for (final (side, title) in <(bool?, String)>[
         (null, '双眼'),
         (false, '画面左'),
@@ -519,8 +535,8 @@ class _MakeupControlsState extends State<MakeupControls> {
             borderRadius: BorderRadius.circular(22),
             onTap: !_enabled
                 ? null
-                : () => _setLayer(
-                    effect.copyWith(
+                : () => _changeLayer(
+                    (effect) => effect.copyWith(
                       color: c,
                       amount: effect.amount > 0 ? effect.amount : .58,
                     ),
@@ -532,7 +548,12 @@ class _MakeupControlsState extends State<MakeupControls> {
                 child: CircleAvatar(
                   radius: 13,
                   backgroundColor: c,
-                  child: !_mixed && effect.color == c && effect.amount > 0
+                  child:
+                      (!_mixed ||
+                              (widget.design.lash(true).color == c &&
+                                  widget.design.lash(true).amount > 0)) &&
+                          effect.color == c &&
+                          effect.amount > 0
                       ? const Icon(
                           Icons.check_rounded,
                           color: Colors.white,
@@ -552,6 +573,37 @@ class _MakeupControlsState extends State<MakeupControls> {
           onPressed: _enabled ? _openGuide : null,
         ),
     ], gap: 0);
+    final advise = widget.onLashAdvice;
+    if (advise == null) return strip;
+    return Row(
+      children: [
+        const SizedBox(width: 10),
+        FilledButton.icon(
+          key: const ValueKey('open-lash-advice'),
+          style: FilledButton.styleFrom(
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            minimumSize: const Size(0, 36),
+            backgroundColor: const Color(0xff803e50),
+            foregroundColor: Colors.white,
+            textStyle: const TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          onPressed: !_enabled
+              ? null
+              : () async {
+                  final result = await advise(_eye);
+                  if (mounted && result != null) {
+                    setState(() => _eye = result.right);
+                  }
+                },
+          icon: const Icon(Icons.auto_awesome_rounded, size: 16),
+          label: Text(widget.adviceLabel),
+        ),
+        Expanded(child: strip),
+      ],
+    );
   }
 
   // Muting keeps the original pigment only in this panel. Save, share and
@@ -709,8 +761,8 @@ class _MakeupControlsState extends State<MakeupControls> {
     final shape = _section == _Section.shape;
     final showParts =
         _section.parts.length > 1 && (!shape || widget.photo != null);
-    void chooseStyle(int index) => _setLayer(
-      effect.copyWith(
+    void chooseStyle(int index) => _changeLayer(
+      (effect) => effect.copyWith(
         style: index,
         amount: effect.amount > 0
             ? effect.amount
@@ -753,7 +805,11 @@ class _MakeupControlsState extends State<MakeupControls> {
             for (final (index, label) in styles.indexed)
               _card(
                 label,
-                !_mixed && effect.amount > 0 && effect.style == index,
+                (!_mixed ||
+                        (widget.design.lash(true).style == index &&
+                            widget.design.lash(true).amount > 0)) &&
+                    effect.amount > 0 &&
+                    effect.style == index,
                 MakeupStyleIllustration(lashStyle: index, lashesOnly: true),
                 () => chooseStyle(index),
               ),
@@ -764,8 +820,8 @@ class _MakeupControlsState extends State<MakeupControls> {
             part: _part,
             selectedColor: effect.amount > 0 ? effect.color : null,
             onSelect: _enabled
-                ? (color) => _setLayer(
-                    effect.copyWith(
+                ? (color) => _changeLayer(
+                    (effect) => effect.copyWith(
                       color: color,
                       amount: effect.amount > 0 ? effect.amount : .38,
                     ),
@@ -791,7 +847,13 @@ class _MakeupControlsState extends State<MakeupControls> {
       );
     }
     final layer = _effect;
-    final value = whole ? recipe!.strengthIn(widget.design) : layer.amount;
+    final mixedAmount =
+        lashes && _mixed && layer.amount != widget.design.lash(true).amount;
+    final value = whole
+        ? recipe!.strengthIn(widget.design)
+        : mixedAmount
+        ? (layer.amount + widget.design.lash(true).amount) / 2
+        : layer.amount;
     final photo = widget.photo;
     final points =
         !whole &&
@@ -831,7 +893,7 @@ class _MakeupControlsState extends State<MakeupControls> {
                             recipe,
                           );
                         } else {
-                          _setLayer(layer.copyWith(amount: v));
+                          _changeLayer((layer) => layer.copyWith(amount: v));
                         }
                       },
                 onChangeEnd: !_enabled
@@ -845,7 +907,7 @@ class _MakeupControlsState extends State<MakeupControls> {
             child: FittedBox(
               fit: BoxFit.scaleDown,
               alignment: Alignment.centerRight,
-              child: Text(_mixed ? '各异' : '${(value * 100).round()}%'),
+              child: Text(mixedAmount ? '各异' : '${(value * 100).round()}%'),
             ),
           ),
           if (lashes)
@@ -889,8 +951,8 @@ class _MakeupControlsState extends State<MakeupControls> {
             IconButton(
               tooltip: '卸除${_part.label}',
               icon: const Icon(Icons.remove_circle_outline, size: 19),
-              onPressed: _enabled && (layer.amount > 0 || _mixed)
-                  ? () => _setLayer(layer.copyWith(amount: 0))
+              onPressed: _enabled && (layer.amount > 0 || mixedAmount)
+                  ? () => _changeLayer((layer) => layer.copyWith(amount: 0))
                   : null,
             ),
         ],

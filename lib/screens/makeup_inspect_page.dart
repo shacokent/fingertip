@@ -15,12 +15,14 @@ class MakeupInspectPage extends StatefulWidget {
     this.initialFocus = 0,
     this.reference,
     this.editingB = false,
+    this.comparisonLabels,
   });
 
   final MakeupPhoto photo;
   final MakeupDesign design;
   final MakeupDesign? reference;
   final bool editingB;
+  final (String, String)? comparisonLabels;
 
   /// Whole photo, face, both eyes, screen-left eye, screen-right eye, lips.
   final int initialFocus;
@@ -50,6 +52,7 @@ class _MakeupInspectPageState extends State<MakeupInspectPage> {
               initialFocus: _focus,
               reference: widget.reference,
               editingB: widget.editingB,
+              comparisonLabels: widget.comparisonLabels,
               onFocus: (value) => _focus = value,
             );
           },
@@ -102,6 +105,7 @@ class _Inspection extends StatefulWidget {
     required this.onFocus,
     required this.reference,
     required this.editingB,
+    required this.comparisonLabels,
   });
 
   final Size size;
@@ -109,6 +113,7 @@ class _Inspection extends StatefulWidget {
   final MakeupDesign design;
   final MakeupDesign? reference;
   final bool editingB;
+  final (String, String)? comparisonLabels;
   final int initialFocus;
   final ValueChanged<int> onFocus;
 
@@ -140,14 +145,10 @@ class _InspectionState extends State<_Inspection>
   late bool _comparing = widget.reference != null;
   String get _before => widget.reference == null
       ? '原图'
-      : widget.editingB
-      ? '方案 A'
-      : '方案 B';
+      : widget.comparisonLabels?.$1 ?? (widget.editingB ? '方案 A' : '方案 B');
   String get _after => widget.reference == null
       ? '妆后'
-      : widget.editingB
-      ? '方案 B'
-      : '方案 A';
+      : widget.comparisonLabels?.$2 ?? (widget.editingB ? '方案 B' : '方案 A');
   int? _heldBy;
   bool _accessibleOriginal = false;
   double _fraction = .5;
