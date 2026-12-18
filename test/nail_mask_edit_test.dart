@@ -97,6 +97,96 @@ void main() {
   );
 
   test(
+    'editing a fitted contour keeps partial pixel coverage and sharp interiors',
+    () {
+      final base = NailRegion.manual(1, const Offset(48, 64), 800);
+      final points = contourFromMask(base);
+      points[2] = const Offset(.79, .48);
+      final result = applyContour(base, points);
+      expect(tuneMask(result, expansion: 0, feather: .35), same(result));
+      for (final n in [
+        result,
+        tuneMask(result, expansion: 1.2, feather: .35),
+        tuneMask(result, expansion: -1.5, feather: .4),
+      ]) {
+        final partial = n.maskRgba.where((a) => a > 0 && a < 255).length ~/ 4;
+        expect(partial, inInclusiveRange(60, 400));
+        expect(_alphaAt(n, n.center), 255);
+        expect(n.maskRgba.first, 0);
+      }
+      final controls = contourFromMask(result);
+      for (final uv in controls) {
+        final point =
+            result.center +
+            Offset((uv.dx - .5) * result.width, (uv.dy - .5) * result.height);
+        expect(_alphaAt(result, point), closeTo(127.5, 25));
+      }
+    },
+  );
+
+  test(
+    'refit samples the long edge after rotation and does not degrade on repeat',
+    () {
+      final original = _asymmetricFit();
+      final old = NailRegion.manual(
+        13,
+        const Offset(100, 120),
+        640,
+      ).copyWith(width: 400, height: 210, angle: math.pi / 2);
+      final first = preserveRefitOrientation(original, old);
+      final repeated = preserveRefitOrientation(original, first);
+      expect(first.maskWidth, greaterThan(128));
+      expect(first.maskWidth, lessThanOrEqualTo(320));
+      expect(repeated.maskRgba, orderedEquals(first.maskRgba));
+      expect(repeated.width, old.width);
+      expect(repeated.height, old.height);
+      expect(repeated.angle, old.angle);
+    },
+  );
+
+  test(
+    'seeded refit cleans a coarse sawtooth even when the close pass fails',
+    () async {
+      final image = img.Image(width: 320, height: 320);
+      img.fill(image, color: img.ColorRgb8(210, 155, 145));
+      final engine = _JaggedDetector();
+      final local = await fitManualNail(
+        pngBytes: Uint8List.fromList(img.encodePng(image)),
+        id: 4,
+        center: const Offset(128, 128),
+        imageWidth: 320,
+        imageHeight: 320,
+        engine: engine,
+      );
+      expect(engine.attempts, 1);
+      expect(local.label, '局部贴合');
+      expect(local.maskWidth, greaterThanOrEqualTo(128));
+      expect(local.maskHeight, greaterThanOrEqualTo(192));
+      final old = engine.coarse(const Offset(128, 128));
+      final newFit = preserveRefitOrientation(local, old);
+      double roughness(NailRegion n) {
+        final left = <double>[];
+        for (var row = 22; row < 74; row++) {
+          var area = 0.0;
+          for (var x = 0; x < 32; x++) {
+            area += _alphaAt(n, Offset(96.5 + x, 80.5 + row)) / 255;
+          }
+          left.add(area);
+        }
+        var sum = 0.0;
+        for (var i = 1; i < left.length - 1; i++) {
+          sum += (left[i - 1] - left[i] * 2 + left[i + 1]).abs();
+        }
+        return sum;
+      }
+
+      expect(roughness(newFit), lessThan(roughness(old) * .7));
+      expect(_alphaAt(newFit, old.center), 255);
+      expect(_alphaAt(newFit, const Offset(99, 128)), 0);
+    },
+  );
+
+  test(
     'refit preserves chosen axes without rotating asymmetric photo coverage',
     () {
       final fitted = _asymmetricFit();
@@ -233,4 +323,37 @@ class _LocalDetector extends NailSegmentationEngine {
       width.toDouble(),
     ).copyWith(width: 30, height: 45),
   ];
+}
+
+class _JaggedDetector extends NailSegmentationEngine {
+  int attempts = 0;
+  NailRegion coarse(Offset center) {
+    final rgba = Uint8List(64 * 96 * 4);
+    for (var row = 8; row < 88; row++) {
+      final edge = (row ~/ 3).isOdd ? 14 : 12;
+      rgba.fillRange((row * 64 + edge) * 4, (row * 64 + 52) * 4, 255);
+    }
+    return NailRegion(
+      id: 1,
+      label: '甲面',
+      center: center,
+      width: 64,
+      height: 96,
+      angle: 0,
+      maskRgba: rgba,
+    );
+  }
+
+  @override
+  Future<List<NailRegion>> detect(
+    Float32List tensor, {
+    required int width,
+    required int height,
+    List<HandObservation> hands = const [],
+  }) async => [coarse(Offset(width / 2, height / 2))];
+  @override
+  Future<List<double>> predictPhotoCrop(Float32List tensor) async {
+    attempts++;
+    throw StateError('No close-up');
+  }
 }

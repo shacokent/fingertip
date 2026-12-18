@@ -12,6 +12,7 @@ import '../services/photo_makeup.dart';
 import '../services/local_works.dart';
 import '../widgets/makeup_catalog_picker.dart';
 import '../widgets/makeup_focus.dart';
+import '../widgets/makeup_retake_button.dart';
 import '../widgets/photo_viewport.dart';
 import 'lash_advisor_page.dart';
 import 'lash_studio_page.dart';
@@ -21,6 +22,7 @@ class PhotoMakeupPage extends StatefulWidget {
   const PhotoMakeupPage({
     super.key,
     this.initialPath,
+    this.fromCamera = false,
     this.draft,
     this.drafts,
     this.initialDesign = const MakeupDesign(),
@@ -31,6 +33,9 @@ class PhotoMakeupPage extends StatefulWidget {
   });
 
   final String? initialPath;
+
+  /// True only for a temporary shot taken from the live preview.
+  final bool fromCamera;
   final MakeupDraft? draft;
   final MakeupDrafts? drafts;
   final MakeupDesign initialDesign;
@@ -60,6 +65,8 @@ class _Plan {
 }
 
 enum _Leave { discard, draft }
+
+enum _ExitAction { leave, replace, retake }
 
 class _PhotoMakeupPageState extends State<PhotoMakeupPage>
     with SingleTickerProviderStateMixin, WidgetsBindingObserver {
@@ -106,6 +113,8 @@ class _PhotoMakeupPageState extends State<PhotoMakeupPage>
   String? _error;
 
   bool _lashOpened = false;
+  late bool _captured =
+      widget.fromCamera && widget.initialPath != null && widget.draft == null;
   late bool? _initialEye = widget.initialLashRight;
   bool get _startInLashes =>
       widget.initialLashRight != null || widget.initialLashAdvice;
@@ -147,13 +156,13 @@ class _PhotoMakeupPageState extends State<PhotoMakeupPage>
     if (_blocked || _leaving) return;
     if (initialPath == null &&
         _dirty &&
-        !await _resolveEdits(replacing: true)) {
+        !await _resolveEdits(_ExitAction.replace)) {
       return;
     }
     if (!mounted || _blocked) return;
     setState(() {
       _busy = true;
-      _error = null;
+      if (_photo != null) _error = null;
     });
     try {
       final path =
@@ -176,7 +185,9 @@ class _PhotoMakeupPageState extends State<PhotoMakeupPage>
       _viewport.value = Matrix4.identity();
       setState(() {
         _notice = null;
+        _error = null;
         _photo = next;
+        if (initialPath == null) _captured = false;
         _draft = initialPath == null ? null : widget.draft;
         final session = _draft?.session;
         final design = initialPath == null
@@ -219,13 +230,15 @@ class _PhotoMakeupPageState extends State<PhotoMakeupPage>
       if (initialPath != null && !_lashOpened && _startInLashes) {
         _lashOpened = true;
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted && _photo == next) {
+          if (mounted &&
+              _photo == next &&
+              ModalRoute.of(context)?.isCurrent == true) {
             _beforeDetail = _viewport.value.clone();
             _zoom();
             if (widget.initialLashAdvice) {
               _openAdvice(_initialEye, direct: true);
             } else {
-              _openLash(widget.initialLashRight!);
+              _openLash(widget.initialLashRight!, direct: true);
             }
           }
         });
@@ -235,7 +248,11 @@ class _PhotoMakeupPageState extends State<PhotoMakeupPage>
       }
     } on PlatformException {
       if (mounted) {
-        setState(() => _error = '无法打开照片，请从相册重新选择。');
+        setState(
+          () => _error = _captured && _photo == null
+              ? '暂时无法读取照片，请重拍或从相册选择。'
+              : '无法打开照片，请从相册重新选择。',
+        );
       }
     } on FormatException catch (error) {
       if (mounted) setState(() => _error = error.message);
@@ -303,6 +320,7 @@ class _PhotoMakeupPageState extends State<PhotoMakeupPage>
           base: base,
           initialRight: right,
           canFork: canFork,
+          onRetake: direct && _captured ? _retakeFromDetail : null,
         ),
       ),
     );
@@ -322,7 +340,7 @@ class _PhotoMakeupPageState extends State<PhotoMakeupPage>
     return (right: proposal.onlyRight);
   }
 
-  Future<bool?> _openLash(bool right) async {
+  Future<bool?> _openLash(bool right, {bool direct = false}) async {
     final photo = _photo;
     if (photo == null || _blocked) return null;
     setState(() {
@@ -331,8 +349,12 @@ class _PhotoMakeupPageState extends State<PhotoMakeupPage>
     });
     final result = await Navigator.of(context).push<LashResult>(
       MaterialPageRoute(
-        builder: (_) =>
-            LashStudioPage(photo: photo, design: _design, initialRight: right),
+        builder: (_) => LashStudioPage(
+          photo: photo,
+          design: _design,
+          initialRight: right,
+          onRetake: direct && _captured ? _retakeFromDetail : null,
+        ),
       ),
     );
     if (!mounted || result == null || _photo != photo) return null;
@@ -423,7 +445,7 @@ class _PhotoMakeupPageState extends State<PhotoMakeupPage>
     }
   }
 
-  Future<bool> _resolveEdits({bool replacing = false}) async {
+  Future<bool> _resolveEdits(_ExitAction action) async {
     if (_leaving || _blocked) return false;
     _leaving = true;
     try {
@@ -434,16 +456,26 @@ class _PhotoMakeupPageState extends State<PhotoMakeupPage>
       final choice = await showDialog<_Leave>(
         context: context,
         builder: (context) => AlertDialog(
-          title: Text(replacing ? '换照片前保存吗？' : '离开前保存草稿？'),
+          scrollable: true,
+          title: Text(switch (action) {
+            _ExitAction.leave => '离开前保存草稿？',
+            _ExitAction.replace => '换照片前保存吗？',
+            _ExitAction.retake => '重拍前保存草稿？',
+          }),
           content: Text(
             '${_second == null ? '这次试妆' : '方案 $names'}还有调整未保存。'
+            '${action == _ExitAction.retake ? '直接重拍会放弃这些调整，保留拍照前的妆效。' : ''}'
             '${_draft == null ? '存草稿会在本机保留照片副本、试妆方案和微调记录，方便继续编辑。' : '更新草稿会替换之前的调整，已导出的成片不受影响。'}',
           ),
           actions: [
             TextButton(
               key: const ValueKey('photo-discard'),
               onPressed: () => Navigator.pop(context, _Leave.discard),
-              child: Text(replacing ? '直接换图' : '不保存离开'),
+              child: Text(switch (action) {
+                _ExitAction.leave => '不保存离开',
+                _ExitAction.replace => '直接换图',
+                _ExitAction.retake => '直接重拍',
+              }),
             ),
             TextButton(
               onPressed: () => Navigator.pop(context),
@@ -464,9 +496,29 @@ class _PhotoMakeupPageState extends State<PhotoMakeupPage>
     }
   }
 
-  Future<void> _back() async {
+  // Only attached to an auto-opened camera detail. That screen has
+  // confirmed any local changes before handing off to the photo route.
+  void _retakeFromDetail() {
+    if (_blocked || _leaving) return;
+    Navigator.of(context).pop();
+    _back(retake: true);
+  }
+
+  Future<void> _back({bool retake = false}) async {
     if (_saving || _storing || _leaving) return;
-    if (_dirty && !await _resolveEdits()) return;
+    // A look chosen on the live preview is still present on return. Only
+    // the explicit Retake action can skip the prompt for an untouched shot.
+    final unchangedShot =
+        retake &&
+        _captured &&
+        _second == null &&
+        identical(_first.design, widget.initialDesign) &&
+        _first.saved == null;
+    if (!unchangedShot &&
+        _dirty &&
+        !await _resolveEdits(retake ? _ExitAction.retake : _ExitAction.leave)) {
+      return;
+    }
     if (mounted && ModalRoute.of(context)?.isCurrent == true) {
       Navigator.pop(context);
     }
@@ -559,7 +611,12 @@ class _PhotoMakeupPageState extends State<PhotoMakeupPage>
     child: Scaffold(
       resizeToAvoidBottomInset: false,
       appBar: AppBar(
-        leadingWidth: 44,
+        leadingWidth: _captured && _photo != null ? 78 : 44,
+        leading: _captured && _photo != null
+            ? MakeupRetakeButton(
+                onPressed: _blocked ? null : () => _back(retake: true),
+              )
+            : null,
         titleSpacing: 4,
         title: const FittedBox(fit: BoxFit.scaleDown, child: Text('照片试妆')),
         actions: [
@@ -626,31 +683,51 @@ class _PhotoMakeupPageState extends State<PhotoMakeupPage>
             ),
             const SizedBox(height: 18),
             Text(
-              '为自己搭一套妆造',
+              _captured
+                  ? (_busy || _error == null ? '正在定位五官' : '请再拍一张')
+                  : '为自己搭一套妆造',
               textAlign: TextAlign.center,
               style: Theme.of(context).textTheme.titleLarge,
             ),
             const SizedBox(height: 8),
-            const Text(
-              '选一张清晰的正面单人照，试试美睫、眼妆和唇色。'
-              '\n照片在本机处理。',
-              textAlign: TextAlign.center,
-            ),
+            if (!_captured)
+              const Text(
+                '选一张清晰的正面单人照，试试美睫、眼妆和唇色。'
+                '\n照片在本机处理。',
+                textAlign: TextAlign.center,
+              ),
+            if (!_busy && _error != null) ...[
+              const SizedBox(height: 12),
+              Text(_error!, textAlign: TextAlign.center),
+            ],
             const SizedBox(height: 24),
-            FilledButton.icon(
-              onPressed: _blocked ? null : _pick,
-              icon: const Icon(Icons.photo_library_outlined),
-              label: const Text('从相册选择'),
-            ),
+            if (_captured) ...[
+              if (!_busy && _error != null) ...[
+                FilledButton.icon(
+                  key: const ValueKey('photo-retake'),
+                  onPressed: () => _back(retake: true),
+                  icon: const Icon(Icons.camera_alt_outlined),
+                  label: const Text('重拍'),
+                ),
+                TextButton.icon(
+                  onPressed: _pick,
+                  icon: const Icon(Icons.photo_library_outlined),
+                  label: const Text('从相册选择'),
+                ),
+              ],
+            ] else
+              FilledButton.icon(
+                onPressed: _blocked ? null : _pick,
+                icon: const Icon(Icons.photo_library_outlined),
+                label: const Text('从相册选择'),
+              ),
             if (_busy) ...[
               const SizedBox(height: 20),
               const LinearProgressIndicator(),
-              const SizedBox(height: 8),
-              const Text('正在定位五官', textAlign: TextAlign.center),
-            ],
-            if (_error case final error?) ...[
-              const SizedBox(height: 12),
-              Text(error, textAlign: TextAlign.center),
+              if (!_captured) ...[
+                const SizedBox(height: 8),
+                const Text('正在定位五官', textAlign: TextAlign.center),
+              ],
             ],
           ],
         ),

@@ -12,6 +12,7 @@ import '../services/diy_library.dart';
 import '../services/local_works.dart';
 import '../services/nail_favorites.dart';
 import '../services/nail_mask_edit.dart';
+import '../services/probability_contour.dart';
 import '../services/nail_renderer.dart';
 import '../widgets/inline_style_browser.dart';
 import '../widgets/nail_plan_rail.dart';
@@ -139,6 +140,7 @@ class _EditorPageState extends State<EditorPage> {
   int _libraryGeneration = 0;
   NailRegion? _maskBase;
   List<Offset> _contourPoints = [];
+  List<List<Offset>> _edgePaths = [];
   double _edgeExpansion = 0, _edgeFeather = .35;
   double _handCoatAmount = defaultNailCoatAmount;
   (bool, int?)? _coatGestureScope;
@@ -730,7 +732,10 @@ class _EditorPageState extends State<EditorPage> {
 
   void _resetMaskEditing(NailRegion? nail) {
     _maskBase = nail;
-    _contourPoints = nail == null ? [] : contourFromMask(nail);
+    _edgePaths = nail == null ? [] : nailMaskContours(nail);
+    _contourPoints = nail == null
+        ? []
+        : contourFromMask(nail, paths: _edgePaths);
     _edgeExpansion = 0;
     _edgeFeather = .35;
   }
@@ -747,7 +752,10 @@ class _EditorPageState extends State<EditorPage> {
     // masks. The renderer drops superseded uploads for the same region ID.
     setState(() {
       _nails = _nails.map((n) => n.id == nail.id ? nail : n).toList();
-      if (updateContour) _contourPoints = contourFromMask(nail);
+      _edgePaths = nailMaskContours(nail);
+      if (updateContour) {
+        _contourPoints = contourFromMask(nail, paths: _edgePaths);
+      }
     });
     try {
       await _renderer?.addMask(nail);
@@ -757,6 +765,7 @@ class _EditorPageState extends State<EditorPage> {
       if (before != null) {
         setState(() {
           _nails = _nails.map((n) => n.id == before.id ? before : n).toList();
+          _resetMaskEditing(before);
         });
       }
       _message('边缘暂时无法更新，请再试一次。');
@@ -793,11 +802,15 @@ class _EditorPageState extends State<EditorPage> {
       if (!mounted || generation != _fitGeneration || _selected != old.id) {
         return;
       }
-      if (fitted.label == '手动甲面') {
+      final nail = preserveRefitOrientation(fitted, old);
+      if (identical(nail, old)) {
         _message('没有找到可靠的新甲缘，已保留当前角度和轮廓，可继续手动修边。');
         return;
       }
-      final nail = preserveRefitOrientation(fitted, old);
+      await _renderer?.addMask(nail);
+      if (!mounted || generation != _fitGeneration || _selected != old.id) {
+        return;
+      }
       _remember();
       setState(() {
         _nails = _nails.map((n) => n.id == old.id ? nail : n).toList();
@@ -805,11 +818,7 @@ class _EditorPageState extends State<EditorPage> {
         _refine = true;
         _resetMaskEditing(nail);
       });
-      await _renderer?.addMask(nail);
-      if (mounted) {
-        setState(() {});
-        _message('甲缘已更新，保留了您调整的角度和位置。');
-      }
+      _message('甲缘已更新，保留了您调整的角度和位置。');
     } catch (_) {
       if (mounted) _message('暂时无法重新贴合，可拖动控制点手动修边。');
     } finally {
@@ -1714,6 +1723,15 @@ class _EditorPageState extends State<EditorPage> {
     }
 
     final points = _contourPoints.map(toViewport).toList();
+    // The handles edit the shape. Trace the actual painted edge for the
+    // guide, including concavities between handles. Keep it across zooms.
+    final outline = Path()..fillType = PathFillType.evenOdd;
+    for (final path in _edgePaths) {
+      outline.addPolygon([
+        for (final p in path)
+          toViewport(Offset(p.dx / nail.maskWidth, p.dy / nail.maskHeight)),
+      ], true);
+    }
     return MediaQuery(
       data: MediaQuery.of(
         context,
@@ -1729,7 +1747,11 @@ class _EditorPageState extends State<EditorPage> {
             fit: StackFit.expand,
             children: [
               IgnorePointer(
-                child: CustomPaint(painter: _ContourPainter(displayed)),
+                child: CustomPaint(
+                  painter: _ContourPainter(
+                    outline.transform(transform.storage),
+                  ),
+                ),
               ),
               for (var i = 0; i < points.length; i++)
                 Positioned(
@@ -2015,23 +2037,11 @@ class _EditorPageState extends State<EditorPage> {
 }
 
 class _ContourPainter extends CustomPainter {
-  _ContourPainter(this.points);
-  final List<Offset> points;
+  _ContourPainter(this.path);
+  final Path path;
 
   @override
   void paint(Canvas canvas, Size size) {
-    if (points.length < 3) return;
-    final path = Path()..moveTo(points.first.dx, points.first.dy);
-    for (var i = 0; i < points.length; i++) {
-      final p0 = points[(i - 1 + points.length) % points.length];
-      final p1 = points[i];
-      final p2 = points[(i + 1) % points.length];
-      final p3 = points[(i + 2) % points.length];
-      final c1 = p1 + (p2 - p0) / 6;
-      final c2 = p2 - (p3 - p1) / 6;
-      path.cubicTo(c1.dx, c1.dy, c2.dx, c2.dy, p2.dx, p2.dy);
-    }
-    path.close();
     canvas.drawPath(path, Paint()..color = const Color(0x228B4D64));
     canvas.drawPath(
       path,
@@ -2044,5 +2054,5 @@ class _ContourPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _ContourPainter oldDelegate) =>
-      points != oldDelegate.points;
+      path != oldDelegate.path;
 }

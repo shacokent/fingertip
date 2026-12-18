@@ -20,7 +20,10 @@ Future<List<NailRegion>> snapPhotoNailEdges({
 List<NailRegion> _snapPhoto(({Uint8List bytes, List<NailRegion> nails}) input) {
   final image = img.decodePng(input.bytes);
   if (image == null) return input.nails;
-  return [for (final nail in input.nails) _snapNail(image, nail, input.nails)];
+  return [
+    for (final nail in input.nails)
+      snapDetectedNailEdge(image, nail, input.nails),
+  ];
 }
 
 class _NailPatch {
@@ -53,7 +56,11 @@ class _NailPatch {
       chroma(index) / math.max(1, 3 * light[index]);
 }
 
-NailRegion _snapNail(img.Image image, NailRegion nail, List<NailRegion> nails) {
+NailRegion snapDetectedNailEdge(
+  img.Image image,
+  NailRegion nail,
+  List<NailRegion> nails,
+) {
   if (!nail.enabled ||
       nail.isManual ||
       !nail.center.isFinite ||

@@ -535,8 +535,39 @@ List<_PreparedCrop?> _prepareCrops(_PhotoRequest request) {
       'Photo dimensions changed before edge refinement.',
     );
   }
+  return _cropsFromPhoto(photo, request.nails);
+}
+
+/// A user-selected nail is already isolated by a tap. Make a closer prediction
+/// using the same crop geometry and overlap checks as the first photo pass.
+/// Do not reuse the thresholded preview mask as a probability distribution.
+Future<NailRegion> refineSeededNail(
+  img.Image photo,
+  NailRegion nail,
+  PhotoCropPredictor predict,
+) async {
+  final crop = await compute(_seedCrop, (photo, nail));
+  if (crop == null) return nail;
+  final result = await compute(
+    _refineCrop,
+    _CropResult(
+      crop,
+      await predict(crop.tensor),
+      null,
+      photo.width,
+      photo.height,
+      .38,
+    ),
+  );
+  return result.report.accepted ? result.nail : nail;
+}
+
+_PreparedCrop? _seedCrop((img.Image, NailRegion) args) =>
+    _cropsFromPhoto(args.$1, [args.$2]).single;
+
+List<_PreparedCrop?> _cropsFromPhoto(img.Image photo, List<NailRegion> nails) {
   final output = <_PreparedCrop?>[];
-  for (final nail in request.nails) {
+  for (final nail in nails) {
     if (!nail.enabled ||
         !nail.width.isFinite ||
         !nail.height.isFinite ||
@@ -553,7 +584,7 @@ List<_PreparedCrop?> _prepareCrops(_PhotoRequest request) {
     }
     final side = math.max(16, (3 * math.max(nail.width, nail.height)).ceil());
     // A near full-image false component must not allocate a huge padded image.
-    if (side > 2 * math.max(request.width, request.height)) {
+    if (side > 2 * math.max(photo.width, photo.height)) {
       output.add(null);
       continue;
     }
@@ -597,7 +628,8 @@ class _CropResult {
     this.contourThreshold,
   );
   final _PreparedCrop crop;
-  final List<double> probabilities, coarse;
+  final List<double> probabilities;
+  final List<double>? coarse;
   final int width, height;
   final double contourThreshold;
 }
@@ -690,42 +722,45 @@ _RefinedCrop _refineCrop(_CropResult request) {
 
   // Isolate the original coarse component, so a neighboring finger never
   // contributes probability to the local nail's blend.
-  List<int>? coarseComponent;
-  var coarseOverlap = 0.0;
-  for (final component in connectedComponents(
-    request.coarse,
-    size,
-    size,
-    threshold: threshold,
-  )) {
-    var overlap = 0.0;
-    for (final i in component) {
-      overlap +=
-          _nailAlpha(
-            nail,
-            Offset(
-              (i % size + .5) / size * request.width,
-              (i ~/ size + .5) / size * request.height,
-            ),
-          ) /
-          255;
-    }
-    if (overlap > coarseOverlap) {
-      coarseOverlap = overlap;
-      coarseComponent = component;
-    }
-  }
-  if (coarseComponent == null) {
-    return unchanged(
-      'coarse_seed_missing',
-      bestOverlap,
-      areaRatio,
-      centerShift,
-    );
-  }
+  final coarseField = request.coarse;
   final coarse = Float64List(size * size);
-  for (final i in coarseComponent) {
-    coarse[i] = request.coarse[i];
+  if (coarseField != null) {
+    List<int>? coarseComponent;
+    var coarseOverlap = 0.0;
+    for (final component in connectedComponents(
+      coarseField,
+      size,
+      size,
+      threshold: threshold,
+    )) {
+      var overlap = 0.0;
+      for (final i in component) {
+        overlap +=
+            _nailAlpha(
+              nail,
+              Offset(
+                (i % size + .5) / size * request.width,
+                (i ~/ size + .5) / size * request.height,
+              ),
+            ) /
+            255;
+      }
+      if (overlap > coarseOverlap) {
+        coarseOverlap = overlap;
+        coarseComponent = component;
+      }
+    }
+    if (coarseComponent == null) {
+      return unchanged(
+        'coarse_seed_missing',
+        bestOverlap,
+        areaRatio,
+        centerShift,
+      );
+    }
+    for (final i in coarseComponent) {
+      coarse[i] = coarseField[i];
+    }
   }
   final member = Uint8List(size * size);
   for (final i in selected) {
@@ -739,12 +774,14 @@ _RefinedCrop _refineCrop(_CropResult request) {
     }
   }
   final radius = math.max(1, (math.sqrt(oldArea) * .05).round());
-  final toInside = _distance(old, size, size, 1);
-  final toOutside = _distance(old, size, size, 0);
   final core = Float64List(size * size), allowed = Float64List(size * size);
-  for (var i = 0; i < old.length; i++) {
-    core[i] = old[i] == 1 && toOutside[i] > radius ? 1 : 0;
-    allowed[i] = old[i] == 1 || toInside[i] <= radius ? 1 : 0;
+  if (coarseField != null) {
+    final toInside = _distance(old, size, size, 1);
+    final toOutside = _distance(old, size, size, 0);
+    for (var i = 0; i < old.length; i++) {
+      core[i] = old[i] == 1 && toOutside[i] > radius ? 1 : 0;
+      allowed[i] = old[i] == 1 || toInside[i] <= radius ? 1 : 0;
+    }
   }
 
   const mw = 128, mh = 192;
@@ -760,8 +797,11 @@ _RefinedCrop _refineCrop(_CropResult request) {
     }
     final cx = (px - crop.left) / crop.side * size - .5;
     final cy = (py - crop.top) / crop.side * size - .5;
-    if (_sample(allowed, size, size, cx, cy) < .5) return 0;
     final fp = _sample(fine, size, size, cx, cy);
+    // The local candidate passed overlap, area and centre checks above.
+    // Preserve genuinely curved sides where the first pass had a notch.
+    if (coarseField == null) return fp;
+    if (_sample(allowed, size, size, cx, cy) < .5) return 0;
     final cp = _sample(
       coarse,
       size,

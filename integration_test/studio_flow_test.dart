@@ -144,11 +144,16 @@ void main() {
       final still = await pick(false);
       navigator.push<void>(
         MaterialPageRoute(
-          builder: (_) =>
-              PhotoMakeupPage(initialPath: still, initialLashAdvice: true),
+          builder: (_) => PhotoMakeupPage(
+            initialPath: still,
+            initialLashAdvice: true,
+            fromCamera: true,
+          ),
         ),
       );
       await until(key('advice-apply'));
+      expect(key('photo-retake'), findsOneWidget);
+      await capture('capture-advice');
       expect(key('advice-fork'), findsNothing);
       await tap(key('lash-target-right'));
       await tap(key('advice-apply'));
@@ -164,12 +169,15 @@ void main() {
       expect(key('advice-fork'), findsNothing);
       await navigator.maybePop();
       await tester.pumpAndSettle();
-      await navigator.maybePop();
-      await tester.pumpAndSettle();
+      await capture('capture-editor');
+      await tap(key('photo-retake'));
+      expect(find.text('重拍前保存草稿？'), findsOneWidget);
+      await capture('capture-retake');
       await tap(key('photo-discard'));
       await until(key('home-beauty-gallery'));
       await tester.tap(key('home-beauty-gallery'));
       await until(find.byType(MakeupControls));
+      expect(key('photo-retake'), findsNothing);
       // Buttons can still work when the native detector returns two collapsed
       // eyes and draws a tiny face over the nose. Check the fixture itself.
       final portrait = tester

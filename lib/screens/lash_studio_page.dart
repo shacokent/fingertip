@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../services/lash_map.dart';
 import '../services/photo_makeup.dart';
 import '../widgets/lash_stage.dart';
+import '../widgets/makeup_retake_button.dart';
 import '../widgets/reveal_selection.dart';
 import '../widgets/makeup_style_illustration.dart';
 import 'lash_guide_page.dart';
@@ -25,10 +26,12 @@ class LashStudioPage extends StatefulWidget {
     required this.photo,
     required this.design,
     this.initialRight = false,
+    this.onRetake,
   });
   final MakeupPhoto photo;
   final MakeupDesign design;
   final bool initialRight;
+  final VoidCallback? onRetake;
   @override
   State<LashStudioPage> createState() => _LashStudioPageState();
 }
@@ -299,6 +302,13 @@ class _LashStudioPageState extends State<LashStudioPage> {
                         Expanded(child: _eye(false)),
                         const SizedBox(width: 8),
                         Expanded(child: _eye(true)),
+                        if (widget.onRetake != null) ...[
+                          const SizedBox(width: 4),
+                          MakeupRetakeButton(
+                            onPressed: widget.onRetake,
+                            confirmLashChanges: _changed,
+                          ),
+                        ],
                       ],
                     ),
                   ),

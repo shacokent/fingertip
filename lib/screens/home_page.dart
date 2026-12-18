@@ -25,7 +25,7 @@ class HomePage extends StatefulWidget {
 }
 
 class _HomePageState extends State<HomePage> {
-  String _version = '0.23.0';
+  String _version = '0.23.1';
   bool _opening = false;
 
   @override

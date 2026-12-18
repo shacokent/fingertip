@@ -1,10 +1,12 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:offline_nail_demo/screens/live_makeup_page.dart';
+import 'package:offline_nail_demo/screens/photo_makeup_page.dart';
 import 'package:offline_nail_demo/services/photo_makeup.dart';
 import 'package:offline_nail_demo/widgets/makeup_catalog_picker.dart';
 
@@ -80,6 +82,13 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('gallery editor does not offer a camera retake', (t) async {
+    await t.pumpWidget(const MaterialApp(home: PhotoMakeupPage()));
+    await t.pumpAndSettle();
+    expect(find.text('从相册选择'), findsOneWidget);
+    expect(find.byKey(const ValueKey('photo-retake')), findsNothing);
+  });
+
   testWidgets(
     'live looks wait for a current face and refresh on mirror change',
     (tester) async {
@@ -89,6 +98,9 @@ void main() {
           TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
       late int session;
       final calls = <String>[];
+      var mirrored = false;
+      final folder = Directory.systemTemp.createTempSync('makeup_retry_');
+      final badShot = File('${folder.path}/empty.jpg')..createSync();
       messenger.setMockMethodCallHandler(
         SystemChannels.platform,
         (_) async => null,
@@ -97,10 +109,14 @@ void main() {
         calls.add(call.method);
         if (call.method == 'startMakeup') {
           session = (call.arguments as Map)['sessionId'] as int;
-          return {'mirrored': false, 'width': 480, 'height': 640};
+          return {'mirrored': mirrored, 'width': 480, 'height': 640};
         }
         if (call.method == 'setPhotoPreviewDirection') {
-          return (call.arguments as Map)['mirrored'];
+          mirrored = (call.arguments as Map)['mirrored'] as bool;
+          return mirrored;
+        }
+        if (call.method == 'capturePhoto') {
+          return badShot.path;
         }
         return null;
       });
@@ -108,6 +124,7 @@ void main() {
         messenger.setMockMethodCallHandler(channel, null);
         messenger.setMockMethodCallHandler(SystemChannels.platform, null);
         await frames.close();
+        folder.deleteSync(recursive: true);
       });
 
       await tester.pumpWidget(
@@ -244,10 +261,44 @@ void main() {
       frames.add(face(150, mirrored: true, sessionId: interruptedSession));
       await tester.pump();
       expect(find.text('实时妆效'), findsNothing);
-      frames.add(face(160));
+      frames.add(face(160, mirrored: true));
       await tester.pump();
       expect(find.text('实时妆效'), findsOneWidget);
       expect(tester.widget<Slider>(intensity).value, closeTo(.42, .0001));
+      // Return from a broken still after resuming the app. While covered,
+      // the camera must stay stopped and ignore previous mirrored frames.
+      Future<void> waitFor(Finder target) async {
+        for (var i = 0; i < 100 && target.evaluate().isEmpty; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 10)),
+          );
+          await tester.pump(const Duration(milliseconds: 20));
+        }
+        expect(target, findsOneWidget);
+        await tester.pumpAndSettle();
+      }
+
+      final beforeCapture = session;
+      await tester.tap(find.text('拍照'));
+      final retake = find.byKey(const ValueKey('photo-retake'));
+      await waitFor(retake);
+      final binding = tester.binding;
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(calls.last, 'stop');
+      expect(session, beforeCapture);
+      await tester.tap(retake);
+      await waitFor(find.text('请保持单人入镜'));
+      expect(session, isNot(beforeCapture));
+      expect(badShot.existsSync(), isFalse);
+      expect(tester.widget<Slider>(intensity).value, closeTo(.42, .0001));
+      frames.add(face(175));
+      await tester.pump();
+      expect(find.text('实时妆效'), findsNothing);
+      frames.add(face(190, mirrored: true));
+      await tester.pump();
+      expect(find.text('实时妆效'), findsOneWidget);
       await tester.pumpWidget(const SizedBox());
       await tester.pumpAndSettle();
       expect(calls.last, 'stop');

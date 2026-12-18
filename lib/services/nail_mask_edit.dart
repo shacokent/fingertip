@@ -5,27 +5,71 @@ import 'package:flutter/foundation.dart';
 import 'package:image/image.dart' as img;
 
 import '../models/nail_models.dart';
-import 'mask_refinement.dart';
+import 'nail_photo_edge_snap.dart';
 import 'nail_segmentation.dart';
+import 'nail_photo_refinement.dart';
+import 'probability_contour.dart';
 
+/// Only evaluate distances in the narrow band affected by the sliders.
+/// An early binary threshold would erase the fitted subpixel edge as soon as
+/// the user touches a control, even when it returns to its neutral value.
 NailRegion tuneMask(
   NailRegion original, {
   required double expansion,
   required double feather,
-}) => original.copyWith(
-  maskRgba: refineNailMask(
-    original.maskRgba,
-    original.maskWidth,
-    original.maskHeight,
-    expansion: expansion.clamp(-5.0, 5.0),
-    feather: feather.clamp(.15, 5.0),
-    closeHoles: false,
-  ),
-);
+}) {
+  if (!expansion.isFinite || !feather.isFinite) {
+    throw ArgumentError('Invalid edge controls.');
+  }
+  final amount = expansion.clamp(-5.0, 5.0);
+  final softness = feather.clamp(.15, 5.0);
+  if (amount.abs() < 1e-8 && (softness - .35).abs() < 1e-8) return original;
+  final width = original.maskWidth, height = original.maskHeight;
+  final contours = nailMaskContours(original);
+  if (contours.isEmpty) return original;
+  final transition = math.sqrt(1 + softness * softness - .35 * .35);
+  final band = amount.abs() + transition * .5 + 1;
+  final distances = Float32List(width * height)
+    ..fillRange(0, width * height, band * band);
+  for (final path in contours) {
+    for (var i = 0; i < path.length; i++) {
+      final a = path[i], b = path[(i + 1) % path.length];
+      final d = b - a, length2 = d.distanceSquared;
+      if (length2 < 1e-12) continue;
+      final left = math.max(0, (math.min(a.dx, b.dx) - band).floor());
+      final right = math.min(width, (math.max(a.dx, b.dx) + band).ceil());
+      final top = math.max(0, (math.min(a.dy, b.dy) - band).floor());
+      final bottom = math.min(height, (math.max(a.dy, b.dy) + band).ceil());
+      for (var y = top; y < bottom; y++) {
+        for (var x = left; x < right; x++) {
+          final dx = x + .5 - a.dx, dy = y + .5 - a.dy;
+          final t = ((dx * d.dx + dy * d.dy) / length2).clamp(0.0, 1.0);
+          final ox = dx - t * d.dx, oy = dy - t * d.dy;
+          final index = y * width + x;
+          distances[index] = math.min(distances[index], ox * ox + oy * oy);
+        }
+      }
+    }
+  }
+  final rgba = Uint8List(original.maskRgba.length);
+  for (var i = 0; i < distances.length; i++) {
+    final j = i * 4;
+    final sign = original.maskRgba[j + 3] >= 128 ? 1 : -1;
+    final t = ((sign * math.sqrt(distances[i]) + amount) / transition + .5)
+        .clamp(0.0, 1.0);
+    final alpha = (t * 255).round();
+    rgba[j] = rgba[j + 1] = rgba[j + 2] = rgba[j + 3] = alpha;
+  }
+  return original.copyWith(maskRgba: rgba);
+}
 
 /// Local UV points, clockwise from the nail tip. They follow the actual mask
 /// rather than forcing every manually corrected nail into the same ellipse.
-List<Offset> contourFromMask(NailRegion region, {int points = 8}) {
+List<Offset> contourFromMask(
+  NailRegion region, {
+  int points = 8,
+  List<List<Offset>>? paths,
+}) {
   if (points < 4 || points > 32) throw ArgumentError.value(points, 'points');
   final w = region.maskWidth, h = region.maskHeight;
   var weight = 0.0, sx = 0.0, sy = 0.0;
@@ -40,23 +84,26 @@ List<Offset> contourFromMask(NailRegion region, {int points = 8}) {
   final center = weight > 0
       ? Offset(sx / weight, sy / weight)
       : const Offset(.5, .5);
-  bool inside(Offset p) {
-    if (p.dx < 0 || p.dy < 0 || p.dx >= 1 || p.dy >= 1) return false;
-    return region.maskRgba[((p.dy * h).floor() * w + (p.dx * w).floor()) * 4 +
-            3] >=
-        96;
-  }
-
+  final outlines = paths ?? nailMaskContours(region);
+  double cross(Offset p, Offset q) => p.dx * q.dy - p.dy * q.dx;
   return List.generate(points, (index) {
     final angle = -math.pi / 2 + index * math.pi * 2 / points;
     final direction = Offset(math.cos(angle), math.sin(angle));
-    var edge = center;
-    for (var step = 1; step <= 240; step++) {
-      final p = center + direction * (step / 240);
-      if (inside(p)) edge = p;
-      if (p.dx < 0 || p.dy < 0 || p.dx > 1 || p.dy > 1) break;
+    final ray = Offset(direction.dx * w, direction.dy * h);
+    final origin = Offset(center.dx * w, center.dy * h);
+    var reach = 0.0;
+    for (final path in outlines) {
+      for (var i = 0; i < path.length; i++) {
+        final a = path[i], segment = path[(i + 1) % path.length] - a;
+        final det = cross(ray, segment);
+        if (det.abs() < 1e-10) continue;
+        final u = cross(a - origin, ray) / det;
+        if (u < 0 || u > 1) continue;
+        reach = math.max(reach, cross(a - origin, segment) / det);
+      }
     }
-    if ((edge - center).distance < .02) {
+    var edge = center + direction * reach;
+    if (reach < .02) {
       edge = center + Offset(direction.dx * .42, direction.dy * .45);
     }
     return Offset(edge.dx.clamp(.005, .995), edge.dy.clamp(.005, .995));
@@ -83,8 +130,8 @@ NailRegion applyContour(
     final p0 = controls[(index + count - 1) % count];
     final p1 = controls[index], p2 = controls[(index + 1) % count];
     final p3 = controls[(index + 2) % count];
-    for (var step = 0; step < 8; step++) {
-      final t = step / 8, t2 = t * t, t3 = t2 * t;
+    for (var step = 0; step < 16; step++) {
+      final t = step / 16, t2 = t * t, t3 = t2 * t;
       final p =
           (p1 * 2 +
               (p2 - p0) * t +
@@ -94,36 +141,16 @@ NailRegion applyContour(
       curve.add(Offset(p.dx.clamp(0.0, 1.0), p.dy.clamp(0.0, 1.0)));
     }
   }
-  final w = original.maskWidth, h = original.maskHeight;
-  final rgba = Uint8List(w * h * 4);
-  for (var y = 0; y < h; y++) {
-    final py = (y + .5) / h;
-    for (var x = 0; x < w; x++) {
-      final px = (x + .5) / w;
-      var inside = false;
-      for (var i = 0, j = curve.length - 1; i < curve.length; j = i++) {
-        final a = curve[i], b = curve[j];
-        if ((a.dy > py) != (b.dy > py) &&
-            px < (b.dx - a.dx) * (py - a.dy) / (b.dy - a.dy) + a.dx) {
-          inside = !inside;
-        }
-      }
-      if (inside) {
-        final i = (y * w + x) * 4;
-        rgba[i] = rgba[i + 1] = rgba[i + 2] = rgba[i + 3] = 255;
-      }
-    }
-  }
+  final rgba = rasterizeNailPaths(
+    [curve],
+    original.maskWidth,
+    original.maskHeight,
+  );
   if (!rgba.contains(255)) return original;
-  return original.copyWith(
-    maskRgba: refineNailMask(
-      rgba,
-      w,
-      h,
-      expansion: expansion,
-      feather: feather,
-      closeHoles: false,
-    ),
+  return tuneMask(
+    original.copyWith(maskRgba: rgba),
+    expansion: expansion,
+    feather: feather,
   );
 }
 
@@ -149,76 +176,62 @@ NailRegion preserveRefitOrientation(NailRegion fitted, NailRegion previous) {
     }
   }
 
-  final sourceWidth = fitted.maskWidth, sourceHeight = fitted.maskHeight;
-  final c = math.cos(fitted.angle), s = math.sin(fitted.angle);
-  var maxX = 0.0, maxY = 0.0, occupied = false;
-  // Include occupied pixel cells, not the empty corners of a rotated source
-  // rectangle. Keep the previous center and dimensions unless coverage would
-  // otherwise be clipped by that frame.
-  for (var y = 0; y < sourceHeight; y++) {
-    for (var x = 0; x < sourceWidth; x++) {
-      if (fitted.maskRgba[(y * sourceWidth + x) * 4 + 3] == 0) continue;
-      occupied = true;
-      for (var dy = 0; dy <= 1; dy++) {
-        for (var dx = 0; dx <= 1; dx++) {
-          final local = Offset(
-            ((x + dx) / sourceWidth - .5) * fitted.width,
-            ((y + dy) / sourceHeight - .5) * fitted.height,
-          );
-          final image =
-              fitted.center +
-              Offset(c * local.dx - s * local.dy, s * local.dx + c * local.dy);
-          final target = previous.toLocal(image);
-          maxX = math.max(maxX, target.dx.abs());
-          maxY = math.max(maxY, target.dy.abs());
-        }
-      }
-    }
-  }
-  if (!occupied) return previous;
-  double contain(double oldSize, double requiredSize, int pixels) {
-    if (requiredSize <= oldSize) return oldSize;
-    // One destination pixel of padding per side retains the resampled fringe.
-    return pixels > 2 ? requiredSize * pixels / (pixels - 2) : requiredSize;
+  // Transform the actual edge into the chosen material frame. Interpolating
+  // an already rasterized mask here would both soften and stair-step the edge.
+  final outlines = nailMaskContours(fitted);
+  if (outlines.isEmpty) return previous;
+  final c = math.cos(fitted.angle - previous.angle);
+  final s = math.sin(fitted.angle - previous.angle);
+  final origin = previous.toLocal(fitted.center);
+  var maxX = 0.0, maxY = 0.0;
+  Offset project(Offset p) {
+    final x = (p.dx / fitted.maskWidth - .5) * fitted.width;
+    final y = (p.dy / fitted.maskHeight - .5) * fitted.height;
+    final q = origin + Offset(c * x - s * y, s * x + c * y);
+    maxX = math.max(maxX, q.dx.abs());
+    maxY = math.max(maxY, q.dy.abs());
+    return q;
   }
 
-  final width = contain(previous.width, maxX * 2, previous.maskWidth);
-  final height = contain(previous.height, maxY * 2, previous.maskHeight);
-  final rgba = Uint8List(previous.maskWidth * previous.maskHeight * 4);
-  final pc = math.cos(previous.angle), ps = math.sin(previous.angle);
-  for (var y = 0; y < previous.maskHeight; y++) {
-    for (var x = 0; x < previous.maskWidth; x++) {
-      final local = Offset(
-        ((x + .5) / previous.maskWidth - .5) * width,
-        ((y + .5) / previous.maskHeight - .5) * height,
-      );
-      final image =
-          previous.center +
-          Offset(pc * local.dx - ps * local.dy, ps * local.dx + pc * local.dy);
-      final source = fitted.toLocal(image);
-      final sx = (source.dx / fitted.width + .5) * sourceWidth - .5;
-      final sy = (source.dy / fitted.height + .5) * sourceHeight - .5;
-      final ix = sx.floor(), iy = sy.floor();
-      final fx = sx - ix, fy = sy - iy;
-      var alpha = 0.0;
-      for (var dy = 0; dy < 2; dy++) {
-        for (var dx = 0; dx < 2; dx++) {
-          final px = ix + dx, py = iy + dy;
-          if (px < 0 || py < 0 || px >= sourceWidth || py >= sourceHeight) {
-            continue;
-          }
-          alpha +=
-              fitted.maskRgba[(py * sourceWidth + px) * 4 + 3] *
-              (dx == 0 ? 1 - fx : fx) *
-              (dy == 0 ? 1 - fy : fy);
-        }
-      }
-      final a = alpha.round().clamp(0, 255),
-          index = (y * previous.maskWidth + x) * 4;
-      rgba[index] = rgba[index + 1] = rgba[index + 2] = rgba[index + 3] = a;
-    }
-  }
-  return previous.copyWith(width: width, height: height, maskRgba: rgba);
+  final paths = [for (final contour in outlines) contour.map(project).toList()];
+  // A rotated or enlarged frame needs enough texels across the long side.
+  // The density depends on the fresh fit, so repeated refits cannot inflate it.
+  final density = math.min(
+    fitted.maskWidth / fitted.width,
+    fitted.maskHeight / fitted.height,
+  );
+  int resolution(double side, int floor, int prior) =>
+      math.max(prior, (side * density).ceil().clamp(floor, 320));
+  final mw = resolution(
+    math.max(previous.width, maxX * 2),
+    128,
+    previous.maskWidth,
+  );
+  final mh = resolution(
+    math.max(previous.height, maxY * 2),
+    192,
+    previous.maskHeight,
+  );
+  double contain(double oldSize, double requiredSize, int pixels) =>
+      requiredSize <= oldSize ? oldSize : requiredSize * pixels / (pixels - 2);
+  final width = contain(previous.width, maxX * 2, mw);
+  final height = contain(previous.height, maxY * 2, mh);
+  final rgba = rasterizeNailPaths(
+    [
+      for (final path in paths)
+        [for (final p in path) Offset(.5 + p.dx / width, .5 + p.dy / height)],
+    ],
+    mw,
+    mh,
+  );
+  if (!rgba.any((a) => a > 0)) return previous;
+  return previous.copyWith(
+    width: width,
+    height: height,
+    maskWidth: mw,
+    maskHeight: mh,
+    maskRgba: rgba,
+  );
 }
 
 /// The tap is an explicit user seed. Crop inference can recover a small nail
@@ -252,16 +265,20 @@ Future<NailRegion> fitManualNail({
     NailRegion? best;
     var bestDistance = double.infinity;
     final seed = prepared.center - prepared.origin;
-    for (final nail in candidates) {
+    bool coversSeed(NailRegion nail) {
       final local = nail.toLocal(seed);
       final u = local.dx / nail.width + .5, v = local.dy / nail.height + .5;
-      if (u < 0 || v < 0 || u >= 1 || v >= 1) continue;
+      if (u < 0 || v < 0 || u >= 1 || v >= 1) return false;
       final index =
           ((v * nail.maskHeight).floor() * nail.maskWidth +
                   (u * nail.maskWidth).floor()) *
               4 +
           3;
-      if (nail.maskRgba[index] < 64) continue;
+      return nail.maskRgba[index] >= 64;
+    }
+
+    for (final nail in candidates) {
+      if (!coversSeed(nail)) continue;
       final distance =
           (nail.center - seed).distance /
           math.max(1, math.sqrt(nail.width * nail.height));
@@ -271,16 +288,33 @@ Future<NailRegion> fitManualNail({
       }
     }
     if (best != null) {
+      var local = best;
+      try {
+        final candidate = await refineSeededNail(
+          prepared.photo,
+          best,
+          detector.predictPhotoCrop,
+        );
+        if (coversSeed(candidate)) local = candidate;
+      } catch (_) {
+        // If the closer pass fails, still finish the accepted tap component.
+      }
+      final finished = await compute(_finishLocal, (
+        prepared.photo,
+        local,
+        candidates,
+      ));
+      if (coversSeed(finished)) local = finished;
       return NailRegion(
         id: id,
         label: '局部贴合',
-        center: best.center + prepared.origin,
-        width: best.width,
-        height: best.height,
-        angle: best.angle,
-        maskRgba: best.maskRgba,
-        maskWidth: best.maskWidth,
-        maskHeight: best.maskHeight,
+        center: local.center + prepared.origin,
+        width: local.width,
+        height: local.height,
+        angle: local.angle,
+        maskRgba: local.maskRgba,
+        maskWidth: local.maskWidth,
+        maskHeight: local.maskHeight,
         isManual: true,
       );
     }
@@ -298,6 +332,16 @@ Future<NailRegion> fitManualNail({
   return prepared.fallback;
 }
 
+NailRegion _finishLocal((img.Image, NailRegion, List<NailRegion>) input) {
+  final (photo, local, neighbors) = input;
+  final finished = finishDetectedNailContour(local);
+  try {
+    return snapDetectedNailEdge(photo, finished, neighbors);
+  } catch (_) {
+    return finished;
+  }
+}
+
 class _ManualRequest {
   const _ManualRequest(
     this.bytes,
@@ -313,6 +357,7 @@ class _ManualRequest {
 
 class _ManualCrop {
   const _ManualCrop(
+    this.photo,
     this.tensor,
     this.width,
     this.height,
@@ -320,6 +365,7 @@ class _ManualCrop {
     this.center,
     this.fallback,
   );
+  final img.Image photo;
   final Float32List tensor;
   final int width, height;
   final Offset origin, center;
@@ -362,6 +408,7 @@ _ManualCrop _prepareManualCrop(_ManualRequest request) {
   }
   final fallback = _proposePhotoContour(image, request.id, center);
   return _ManualCrop(
+    crop,
     tensor,
     edge,
     edge,

@@ -7,6 +7,7 @@ import '../services/lash_map.dart';
 import '../services/lash_photo_quality.dart';
 import '../services/photo_makeup.dart';
 import '../widgets/lash_stage.dart';
+import '../widgets/makeup_retake_button.dart';
 import '../widgets/lash_suggestions.dart';
 import 'lash_guide_page.dart';
 import 'lash_record_page.dart';
@@ -25,6 +26,7 @@ class LashAdvisorPage extends StatefulWidget {
     required this.base,
     this.initialRight,
     this.canFork = false,
+    this.onRetake,
     this.checkPhoto = lashPhotoIssue,
   });
 
@@ -32,6 +34,7 @@ class LashAdvisorPage extends StatefulWidget {
   final MakeupDesign base;
   final bool? initialRight;
   final bool canFork;
+  final VoidCallback? onRetake;
   final Future<String?> Function(MakeupPhoto) checkPhoto;
 
   @override
@@ -142,12 +145,24 @@ class _LashAdvisorPageState extends State<LashAdvisorPage> {
     return Scaffold(
       backgroundColor: const Color(0xfffaf7f6),
       appBar: AppBar(
-        title: const Text(
-          '美睫智能设计',
-          style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
+        titleSpacing: 4,
+        title: const FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Text(
+            '美睫智能设计',
+            style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
+          ),
         ),
         backgroundColor: const Color(0xfffaf7f6),
         actions: [
+          if (widget.onRetake != null)
+            MakeupRetakeButton(
+              onPressed: widget.onRetake,
+              confirmLashChanges:
+                  _adjustments.isNotEmpty ||
+                  _goal != LashGoal.natural ||
+                  _selected != 0,
+            ),
           if (trial != null)
             TextButton(
               key: const ValueKey('advice-record'),

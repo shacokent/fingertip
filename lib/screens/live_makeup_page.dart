@@ -40,7 +40,7 @@ class _LiveMakeupPageState extends State<LiveMakeupPage>
     with WidgetsBindingObserver {
   static const _events = EventChannel('yuying/beauty_events');
   static const _viewType = 'yuying/beauty_preview';
-  static Future<void> _nativeQueue = Future<void>.value();
+  static Future<void>? _nativeQueue;
   static int _nextSession = 10000;
 
   final _tracking = ValueNotifier<_TrackedMakeupFrame?>(null);
@@ -84,8 +84,14 @@ class _LiveMakeupPageState extends State<LiveMakeupPage>
   }
 
   Future<void> _serial(Future<void> Function() work) {
-    final next = _nativeQueue.then((_) => work());
-    _nativeQueue = next.catchError((Object _) {});
+    final next = (_nativeQueue ?? Future<void>.value()).then((_) => work());
+    // Serialize stop/start calls across route changes, releasing the tail
+    // as soon as there is no unfinished camera work left to await.
+    late final Future<void> tail;
+    tail = next.catchError((Object _) {}).whenComplete(() {
+      if (identical(_nativeQueue, tail)) _nativeQueue = null;
+    });
+    _nativeQueue = tail;
     return next;
   }
 
@@ -406,6 +412,7 @@ class _LiveMakeupPageState extends State<LiveMakeupPage>
         MaterialPageRoute(
           builder: (_) => PhotoMakeupPage(
             initialPath: photoPath,
+            fromCamera: capture,
             initialDesign: design,
             initialRecipe: look,
             initialLashRight: lashRight,
@@ -419,7 +426,10 @@ class _LiveMakeupPageState extends State<LiveMakeupPage>
       if (capture) await _deleteCapture(path);
       if (mounted) {
         _covered = false;
-        setState(() => _busy = false);
+        setState(() {
+          _busy = false;
+          if (capture) _compare = false;
+        });
         if (!_ready) _open();
       }
     }

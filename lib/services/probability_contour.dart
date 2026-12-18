@@ -4,6 +4,22 @@ import 'dart:ui';
 
 import '../models/nail_models.dart';
 
+/// Mask contours in local mask pixels. Linear interpolation recovers the
+/// subpixel boundary, including internal holes and concave tips.
+List<List<Offset>> nailMaskContours(NailRegion nail) {
+  final mw = nail.maskWidth, mh = nail.maskHeight;
+  final alpha = Float64List(mw * mh);
+  for (var i = 0; i < alpha.length; i++) {
+    alpha[i] = nail.maskRgba[i * 4 + 3] / 255;
+  }
+  return _probabilityOutlines(alpha, mw, mh, .5);
+}
+
+/// Draw closed, normalized paths directly into the final texture. Supersample
+/// only the geometric edge, never blur the entire mask.
+Uint8List rasterizeNailPaths(List<List<Offset>> paths, int width, int height) =>
+    _rasterize(paths, 1, 1, width, height, 4);
+
 /// Removes small sampling steps from an automatically detected nail.
 ///
 /// Distances are measured in photo pixels so the result does not depend on
@@ -25,11 +41,7 @@ NailRegion finishDetectedNailContour(NailRegion nail) {
     return nail;
   }
 
-  final alpha = Float64List(mw * mh);
-  for (var i = 0; i < alpha.length; i++) {
-    alpha[i] = nail.maskRgba[i * 4 + 3] / 255;
-  }
-  final outlines = _probabilityOutlines(alpha, mw, mh, .5);
+  final outlines = nailMaskContours(nail);
   if (outlines.isEmpty) return nail;
 
   final sx = nail.width / mw, sy = nail.height / mh;
