@@ -45,6 +45,7 @@ class MakeupControls extends StatefulWidget {
     this.onLashAdvice,
     this.adviceLabel = '智能设计',
     this.initialLashes = false,
+    this.initialPart,
     this.initialLashRight,
     this.plan,
   });
@@ -64,6 +65,7 @@ class MakeupControls extends StatefulWidget {
   final Future<({bool? right})?> Function(bool? right)? onLashAdvice;
   final String adviceLabel;
   final bool initialLashes;
+  final MakeupPart? initialPart;
   final bool? initialLashRight;
   final Object? plan;
 
@@ -111,6 +113,11 @@ class _MakeupControlsState extends State<MakeupControls> {
     if (widget.initialLashes || widget.initialLashRight != null) {
       _section = _Section.lashes;
       _eye = widget.initialLashRight;
+    } else if (widget.initialPart case final part?) {
+      _part = part;
+      _section = _Section.values.firstWhere(
+        (section) => section.parts.contains(part),
+      );
     }
     _followSelection();
   }

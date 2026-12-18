@@ -25,12 +25,14 @@ class EditorPage extends StatefulWidget {
   const EditorPage({
     super.key,
     required this.analysis,
+    this.practice,
     this.library,
     this.favorites,
     this.diyImagePicker,
     this.refitNail,
   });
   final AnalysisResult analysis;
+  final NailPractice? practice;
   final DiyLibrary? library;
   final NailFavorites? favorites;
   final Future<String?> Function()? diyImagePicker;
@@ -180,6 +182,16 @@ class _EditorPageState extends State<EditorPage> {
     super.initState();
     _library = widget.library ?? DiyLibrary();
     _nails = List.of(widget.analysis.nails);
+    if (widget.practice case final practice?) {
+      _tool = practice == NailPractice.edges || !_nails.any((n) => n.enabled)
+          ? _EditorTool.edges
+          : _EditorTool.finish;
+      if (practice == NailPractice.catEye) {
+        _currentStyle = NailStyle.all.firstWhere(
+          (s) => s.pattern == NailPattern.catEye,
+        );
+      }
+    }
     _styles = {for (final nail in _nails) nail.id: _currentStyle};
     _initialLook = _captureLook();
     _plans = {1: (name: '方案 1', look: _initialLook)};

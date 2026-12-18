@@ -10,10 +10,16 @@ import 'editor_page.dart';
 /// The picker and camera both land here. Keep a single route, so Back from
 /// editing takes the user straight home and cannot restart recognition.
 class NailHomePage extends StatefulWidget {
-  const NailHomePage({super.key, required this.path, this.mirror = false});
+  const NailHomePage({
+    super.key,
+    required this.path,
+    this.mirror = false,
+    this.practice,
+  });
 
   final String path;
   final bool mirror;
+  final NailPractice? practice;
 
   @override
   State<NailHomePage> createState() => _NailHomePageState();
@@ -64,7 +70,9 @@ class _NailHomePageState extends State<NailHomePage> {
   @override
   Widget build(BuildContext context) {
     final result = _result;
-    if (result != null) return EditorPage(analysis: result);
+    if (result != null) {
+      return EditorPage(analysis: result, practice: widget.practice);
+    }
     return Scaffold(
       appBar: AppBar(title: const Text('美甲')),
       body: SafeArea(

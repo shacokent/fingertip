@@ -10,11 +10,13 @@ class LashGuidePage extends StatefulWidget {
   const LashGuidePage({
     super.key,
     this.initialStyle = 0,
+    this.initialFigure = LashFigure.map,
     this.initialRight = false,
     this.allowApply = false,
     this.previewBuilder,
   });
   final int initialStyle;
+  final LashFigure initialFigure;
   final bool initialRight, allowApply;
 
   /// Provided only when entered from the studio. Standalone teaching
@@ -28,7 +30,7 @@ class LashGuidePage extends StatefulWidget {
 class _LashGuidePageState extends State<LashGuidePage> {
   late int _style = widget.initialStyle.clamp(0, LashMapSpec.styles.length - 1);
   late bool _right = widget.initialRight;
-  LashFigure _figure = LashFigure.map;
+  late LashFigure _figure = widget.initialFigure;
   final _progress = <int, Set<int>>{};
   Set<int> get _checked => _progress.putIfAbsent(_style, () => <int>{});
 

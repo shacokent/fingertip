@@ -27,6 +27,27 @@ void main() {
     if (await temporary.exists()) await temporary.delete(recursive: true);
   });
 
+  for (final topic in NailPractice.values) {
+    testWidgets('lesson opens the corresponding nail tool: ${topic.name}', (
+      tester,
+    ) async {
+      await _open(tester, library, practice: topic);
+      if (topic == NailPractice.edges) {
+        expect(find.text('补选'), findsOneWidget);
+      } else {
+        expect(find.byKey(const ValueKey('nail-coat-amount')), findsOneWidget);
+        expect(find.byKey(const ValueKey('light-direction')), findsOneWidget);
+        expect(
+          _scene(tester).styles.values.single.pattern,
+          topic == NailPractice.catEye
+              ? NailPattern.catEye
+              : NailStyle.all.first.pattern,
+        );
+      }
+      await _close(tester);
+    });
+  }
+
   test('Chinese colour and material fragments can be searched together', () {
     final blue = findNailStyles(NailStyle.all, '蓝色猫眼');
     expect(blue.map((s) => s.name), contains('蓝宝石猫眼'));
@@ -975,6 +996,7 @@ AnalysisResult _analysis({
 Future<void> _open(
   WidgetTester tester,
   DiyLibrary library, {
+  NailPractice? practice,
   double textScale = 1,
   bool twoNails = false,
   Map<int, NailEdgeReviewReason> edgeReview = const {},
@@ -991,6 +1013,7 @@ Future<void> _open(
       ),
       home: EditorPage(
         analysis: _analysis(twoNails: twoNails, edgeReview: edgeReview),
+        practice: practice,
         library: library,
         diyImagePicker: pickImage,
         refitNail: refit,

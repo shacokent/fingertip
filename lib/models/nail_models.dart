@@ -4,6 +4,8 @@ import 'dart:ui';
 
 part 'nail_catalog.dart';
 
+enum NailPractice { edges, coat, catEye }
+
 // The numeric order is part of the fragment shader contract. Append new
 // patterns rather than reordering the original solid/french/ombre/shimmer.
 enum NailPattern {

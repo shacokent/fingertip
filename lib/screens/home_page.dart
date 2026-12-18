@@ -4,7 +4,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 
+import '../models/nail_models.dart';
 import '../services/makeup_drafts.dart';
+import '../services/photo_makeup.dart';
 import '../widgets/studio_illustration.dart';
 import 'makeup_drafts_page.dart';
 import 'camera_page.dart';
@@ -12,7 +14,7 @@ import 'live_makeup_page.dart';
 import 'nail_home_page.dart';
 import 'photo_makeup_page.dart';
 import 'works_page.dart';
-import 'lash_guide_page.dart';
+import 'tutorial_page.dart';
 
 /// No camera, face or hand session is started until the user chooses a source.
 class HomePage extends StatefulWidget {
@@ -25,7 +27,7 @@ class HomePage extends StatefulWidget {
 }
 
 class _HomePageState extends State<HomePage> {
-  String _version = '0.23.3';
+  String _version = '0.24.0';
   bool _opening = false;
 
   @override
@@ -62,14 +64,23 @@ class _HomePageState extends State<HomePage> {
     ))?.path;
   }
 
-  Future<void> _start({required bool nails, required bool camera}) async {
+  Future<void> _start(
+    BuildContext origin, {
+    required bool nails,
+    required bool camera,
+    NailPractice? nailPractice,
+    MakeupPart? makeupPart,
+  }) async {
     if (_opening) return;
     _opening = true;
-    final nav = Navigator.of(context);
+    final nav = Navigator.of(origin);
+    final sourceRoute = ModalRoute.of(origin);
     try {
       if (camera && !nails) {
         await nav.push<void>(
-          MaterialPageRoute(builder: (_) => const LiveMakeupPage()),
+          MaterialPageRoute(
+            builder: (_) => LiveMakeupPage(initialPart: makeupPart),
+          ),
         );
         return;
       }
@@ -80,21 +91,26 @@ class _HomePageState extends State<HomePage> {
           : null;
       final path = camera ? shot?.path : await _gallery(nails);
       if (!mounted ||
+          !origin.mounted ||
           path == null ||
-          ModalRoute.of(context)?.isCurrent != true) {
+          sourceRoute?.isCurrent != true) {
         return;
       }
       await nav.push<void>(
         MaterialPageRoute(
           builder: (_) => nails
-              ? NailHomePage(path: path, mirror: shot?.mirrored ?? false)
-              : PhotoMakeupPage(initialPath: path),
+              ? NailHomePage(
+                  path: path,
+                  mirror: shot?.mirrored ?? false,
+                  practice: nailPractice,
+                )
+              : PhotoMakeupPage(initialPath: path, initialPart: makeupPart),
         ),
       );
     } on PlatformException {
-      if (mounted) {
+      if (origin.mounted && sourceRoute?.isCurrent == true) {
         ScaffoldMessenger.of(
-          context,
+          origin,
         ).showSnackBar(const SnackBar(content: Text('无法打开照片，请检查权限后重试。')));
       }
     } finally {
@@ -192,41 +208,54 @@ class _HomePageState extends State<HomePage> {
                         );
                       },
                     ),
-                    const SizedBox(height: 8),
-                    Wrap(
-                      alignment: WrapAlignment.center,
-                      spacing: 20,
+                    const SizedBox(height: 10),
+                    Row(
                       children: [
-                        TextButton.icon(
-                          key: const ValueKey('home-works'),
-                          onPressed: () {
-                            if (!_opening) {
-                              Navigator.of(context).push<void>(
-                                MaterialPageRoute(
-                                  builder: (_) => const WorksPage(),
-                                ),
-                              );
-                            }
-                          },
-                          icon: const Icon(
-                            Icons.collections_outlined,
-                            size: 19,
+                        Expanded(
+                          child: TextButton.icon(
+                            key: const ValueKey('home-works'),
+                            onPressed: () {
+                              if (!_opening) {
+                                Navigator.of(context).push<void>(
+                                  MaterialPageRoute(
+                                    builder: (_) => const WorksPage(),
+                                  ),
+                                );
+                              }
+                            },
+                            icon: const Icon(
+                              Icons.collections_outlined,
+                              size: 19,
+                            ),
+                            label: const Text('我的作品'),
                           ),
-                          label: const Text('我的作品'),
                         ),
-                        TextButton.icon(
-                          key: const ValueKey('home-lash-guide'),
-                          onPressed: () {
-                            if (!_opening) {
-                              Navigator.of(context).push<int>(
-                                MaterialPageRoute(
-                                  builder: (_) => const LashGuidePage(),
-                                ),
-                              );
-                            }
-                          },
-                          icon: const Icon(Icons.menu_book_outlined, size: 19),
-                          label: const Text('美睫教学'),
+                        const SizedBox(
+                          height: 18,
+                          child: VerticalDivider(
+                            width: 1,
+                            color: Color(0xFFE9DCDF),
+                          ),
+                        ),
+                        Expanded(
+                          child: TextButton.icon(
+                            key: const ValueKey('home-teaching'),
+                            onPressed: () {
+                              if (!_opening) {
+                                Navigator.of(context).push<void>(
+                                  MaterialPageRoute(
+                                    builder: (_) =>
+                                        TutorialPage(onPractice: _practice),
+                                  ),
+                                );
+                              }
+                            },
+                            icon: const Icon(
+                              Icons.auto_stories_outlined,
+                              size: 19,
+                            ),
+                            label: const Text('教学'),
+                          ),
                         ),
                       ],
                     ),
@@ -290,11 +319,24 @@ class _HomePageState extends State<HomePage> {
     ),
   );
 
+  Future<void> _practice(
+    BuildContext origin, {
+    required bool camera,
+    NailPractice? nail,
+    MakeupPart? makeup,
+  }) => _start(
+    origin,
+    nails: nail != null,
+    camera: camera,
+    nailPractice: nail,
+    makeupPart: makeup,
+  );
+
   Widget _module({required bool nails, required bool compact}) {
     final accent = nails ? const Color(0xFF803E50) : const Color(0xFF78503E);
     final name = nails ? 'nails' : 'beauty';
     final padding = compact ? 14.0 : 18.0;
-    void capture() => _start(nails: nails, camera: true);
+    void capture() => _start(context, nails: nails, camera: true);
     return DecoratedBox(
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(26),
@@ -378,7 +420,8 @@ class _HomePageState extends State<HomePage> {
                     flex: 5,
                     child: FilledButton.icon(
                       key: ValueKey('home-$name-gallery'),
-                      onPressed: () => _start(nails: nails, camera: false),
+                      onPressed: () =>
+                          _start(context, nails: nails, camera: false),
                       style: FilledButton.styleFrom(
                         shape: const StadiumBorder(),
                         padding: const EdgeInsets.symmetric(

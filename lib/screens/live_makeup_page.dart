@@ -17,9 +17,11 @@ class LiveMakeupPage extends StatefulWidget {
     this.cameraChannel = const MethodChannel('yuying/beauty'),
     this.cameraEvents,
     this.previewBuilder,
+    this.initialPart,
   });
 
   final MethodChannel cameraChannel;
+  final MakeupPart? initialPart;
   final Stream<dynamic>? cameraEvents;
   final Widget Function(BuildContext, PlatformViewCreatedCallback)?
   previewBuilder;
@@ -562,6 +564,7 @@ class _LiveMakeupPageState extends State<LiveMakeupPage>
               SizedBox(
                 height: (constraints.maxHeight * .44).clamp(0, 232),
                 child: MakeupControls(
+                  initialPart: widget.initialPart,
                   design: _design,
                   recipe: _look,
                   enabled: !_busy && !_closing,

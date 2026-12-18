@@ -22,6 +22,7 @@ class PhotoMakeupPage extends StatefulWidget {
   const PhotoMakeupPage({
     super.key,
     this.initialPath,
+    this.initialPart,
     this.fromCamera = false,
     this.captureMirrored = false,
     this.draft,
@@ -34,6 +35,7 @@ class PhotoMakeupPage extends StatefulWidget {
   });
 
   final String? initialPath;
+  final MakeupPart? initialPart;
 
   /// True only for a temporary shot taken from the live preview.
   final bool fromCamera;
@@ -219,9 +221,9 @@ class _PhotoMakeupPageState extends State<PhotoMakeupPage>
         _sliderStart = null;
         _controlsKey = GlobalKey();
         _beforePoints = null;
-        _part = initialPath == null || !_startInLashes
-            ? MakeupPart.foundation
-            : MakeupPart.lashes;
+        _part = initialPath != null && _startInLashes
+            ? MakeupPart.lashes
+            : widget.initialPart ?? MakeupPart.foundation;
         _pointMode = false;
         _original = false;
       });
@@ -770,6 +772,7 @@ class _PhotoMakeupPageState extends State<PhotoMakeupPage>
         onChanged: _apply,
         onRestore: _restoreOriginal,
         initialLashes: _part == MakeupPart.lashes,
+        initialPart: widget.initialPart,
         initialLashRight: _part == MakeupPart.lashes ? _initialEye : null,
         plan: _active,
         onLashStudio: _openLash,
