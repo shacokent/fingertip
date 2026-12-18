@@ -5,6 +5,8 @@ import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:share_plus/share_plus.dart';
 
+import '../models/app_guide.dart';
+import '../widgets/first_use_tip.dart';
 import '../services/makeup_recipes.dart';
 import '../services/makeup_drafts.dart';
 import '../widgets/makeup_comparison.dart';
@@ -124,6 +126,16 @@ class _PhotoMakeupPageState extends State<PhotoMakeupPage>
   late bool? _initialEye = widget.initialLashRight;
   bool get _startInLashes =>
       widget.initialLashRight != null || widget.initialLashAdvice;
+  bool _inParts = false;
+
+  GuideTopic? get _guideTopic {
+    if (_photo == null || _blocked || _leaving || _original) return null;
+    if (_pointMode) return GuideTopic.makeupDetail;
+    if (_comparing) return GuideTopic.makeupPlans;
+    if (_part == MakeupPart.lashes) return GuideTopic.lashChoice;
+    return _inParts ? GuideTopic.makeupParts : GuideTopic.photoMakeup;
+  }
+
   bool get _blocked => _busy || _saving || _storing;
 
   @override
@@ -221,6 +233,7 @@ class _PhotoMakeupPageState extends State<PhotoMakeupPage>
         _sliderStart = null;
         _controlsKey = GlobalKey();
         _beforePoints = null;
+        _inParts = widget.initialPart != null;
         _part = initialPath != null && _startInLashes
             ? MakeupPart.lashes
             : widget.initialPart ?? MakeupPart.foundation;
@@ -687,7 +700,7 @@ class _PhotoMakeupPageState extends State<PhotoMakeupPage>
       body: SafeArea(
         top: false,
         child: _photo == null ? _empty() : _editor(_photo!),
-      ),
+      ).withFirstUseTip(_guideTopic, top: 54),
     ),
   );
 
@@ -1179,6 +1192,7 @@ class _PhotoMakeupPageState extends State<PhotoMakeupPage>
     setState(() {
       _finishPoints();
       _original = false;
+      _inParts = part != null;
       _part = part ?? MakeupPart.foundation;
     });
     final focus = MakeupFocus.forPart(_part);

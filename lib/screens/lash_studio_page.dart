@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../models/app_guide.dart';
+import '../widgets/first_use_tip.dart';
 import '../services/lash_map.dart';
 import '../services/photo_makeup.dart';
 import '../widgets/lash_stage.dart';
@@ -219,6 +221,9 @@ class _LashStudioPageState extends State<LashStudioPage> {
     Navigator.pop(context, action == _Exit.apply ? _snapshot : null);
   }
 
+  GuideTopic? get _guideTopic =>
+      _tab == _Tab.align && _active.amount > 0 ? GuideTopic.lashDetail : null;
+
   @override
   Widget build(BuildContext context) => PopScope<LashResult>(
     canPop: !_changed || _allowClose,
@@ -380,7 +385,7 @@ class _LashStudioPageState extends State<LashStudioPage> {
             );
           },
         ),
-      ),
+      ).withFirstUseTip(_guideTopic, top: 76),
     ),
   );
 

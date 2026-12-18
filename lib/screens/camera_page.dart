@@ -5,6 +5,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../models/app_guide.dart';
+import '../widgets/first_use_tip.dart';
 import '../models/nail_models.dart';
 import '../services/camera_frame.dart';
 import '../services/camera_preview_geometry.dart';
@@ -681,6 +683,8 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
         controller != null &&
         controller.value.isInitialized;
 
+    final tip = ready && !_capturing ? GuideTopic.nailCamera : null;
+    final tipTop = MediaQuery.paddingOf(context).top + 104;
     return PopScope<NailCapture>(
       onPopInvokedWithResult: (didPop, result) {
         if (didPop) {
@@ -820,7 +824,7 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
               ),
             ],
           ),
-        ),
+        ).withFirstUseTip(tip, top: tipTop),
       ),
     );
   }

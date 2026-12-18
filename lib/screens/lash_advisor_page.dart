@@ -2,6 +2,8 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import '../models/app_guide.dart';
+import '../widgets/first_use_tip.dart';
 import '../services/lash_advisor.dart';
 import '../services/lash_map.dart';
 import '../services/lash_photo_quality.dart';
@@ -229,7 +231,7 @@ class _LashAdvisorPageState extends State<LashAdvisorPage> {
                   );
                 },
               ),
-      ),
+      ).withFirstUseTip(trial == null ? null : GuideTopic.lashAdvisor),
     );
   }
 

@@ -7,6 +7,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:image_picker/image_picker.dart';
 
+import '../models/app_guide.dart';
+import '../widgets/first_use_tip.dart';
 import '../models/diy_models.dart';
 import '../models/diy_stickers.dart';
 import '../services/diy_library.dart';
@@ -271,7 +273,7 @@ class _DiyStudioPageState extends State<DiyStudioPage> {
             },
           ),
         ),
-      ),
+      ).withFirstUseTip(_saving ? null : GuideTopic.nailDiy, top: 88),
     ),
   );
 

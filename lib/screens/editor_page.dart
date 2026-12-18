@@ -4,6 +4,8 @@ import 'dart:ui' as ui;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:share_plus/share_plus.dart';
+import '../models/app_guide.dart';
+import '../widgets/first_use_tip.dart';
 import '../models/nail_models.dart';
 import '../models/nail_sets.dart';
 import '../widgets/nail_set_browser.dart';
@@ -985,6 +987,23 @@ class _EditorPageState extends State<EditorPage> {
     );
   }
 
+  GuideTopic? _guideTopic(int count) {
+    if (_saveBlocked || _original || _adding) return null;
+    if (_adjust) {
+      return _refine && _selectedNail != null
+          ? GuideTopic.nailDetail
+          : GuideTopic.nailEdges;
+    }
+    if (count == 0) return GuideTopic.nailEdges;
+    if (_comparing) return GuideTopic.nailPlans;
+    return switch (_tool) {
+      _EditorTool.styles => GuideTopic.nailStyles,
+      _EditorTool.sets => GuideTopic.nailSets,
+      _EditorTool.finish => GuideTopic.nailEffects,
+      _EditorTool.edges => GuideTopic.nailEdges,
+    };
+  }
+
   Widget _editor(int count, NailRenderer? renderer, List<int> pending) {
     return Scaffold(
       appBar: AppBar(
@@ -1281,7 +1300,7 @@ class _EditorPageState extends State<EditorPage> {
             tools: _toolPanel(count),
           ),
         ),
-      ),
+      ).withFirstUseTip(_guideTopic(count), top: 58),
     );
   }
 

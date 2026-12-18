@@ -15,18 +15,18 @@ class MakeupLessonDemo extends StatefulWidget {
 
 class _MakeupLessonDemoState extends State<MakeupLessonDemo> {
   static const _controls = [
-    ('腮红位置', '笑肌', '颧骨外侧'),
-    ('眼影晕染', '贴近睫毛', '晕向眼窝'),
-    ('唇色过渡', '咬唇', '全唇'),
+    ('腮红位置', '笑肌', '颧骨', ['靠近笑肌', '面颊中段', '颧骨外侧']),
+    ('眼影晕染', '睫毛', '眼窝', ['睫毛上方', '眼皮中段', '晕向眼窝']),
+    ('唇色过渡', '咬唇', '全唇', ['加深唇心', '柔化唇缘', '勾出唇峰']),
   ];
   final _values = [.35, .55, .4];
 
   @override
   Widget build(BuildContext context) {
     final i = widget.lesson;
-    final (label, start, end) = _controls[i];
+    final (label, start, end, positions) = _controls[i];
     final value = _values[i];
-    String percentage(double v) => '${(v * 100).round()}%';
+    String describe(double v) => positions[(v * 2).round()];
     const caption = TextStyle(fontSize: 12, color: Color(0xFF73535B));
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -39,28 +39,35 @@ class _MakeupLessonDemoState extends State<MakeupLessonDemo> {
           ),
         ),
         const SizedBox(height: 4),
-        Row(
-          children: [
-            Expanded(child: Text(start, style: caption)),
-            Text(
-              percentage(value),
-              style: const TextStyle(
-                fontSize: 14,
-                color: Color(0xFF803E50),
-                fontWeight: FontWeight.w700,
+        ExcludeSemantics(
+          child: Row(
+            children: [
+              Expanded(child: Text(start, style: caption)),
+              Expanded(
+                flex: 2,
+                child: Text(
+                  describe(value),
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    fontSize: 14,
+                    color: Color(0xFF803E50),
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
               ),
-            ),
-            Expanded(
-              child: Text(end, textAlign: TextAlign.end, style: caption),
-            ),
-          ],
+              Expanded(
+                child: Text(end, textAlign: TextAlign.end, style: caption),
+              ),
+            ],
+          ),
         ),
         Semantics(
           label: '$label，从$start到$end',
           child: Slider(
             key: ValueKey('makeup-lesson-slider-$i'),
             value: value,
-            semanticFormatterCallback: percentage,
+            semanticFormatterCallback: (v) =>
+                '${describe(v)}，${(v * 100).round()}%',
             onChanged: (v) => setState(() => _values[i] = v),
           ),
         ),

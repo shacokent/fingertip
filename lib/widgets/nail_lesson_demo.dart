@@ -16,30 +16,22 @@ class NailLessonDemo extends StatefulWidget {
 }
 
 class _NailLessonDemoState extends State<NailLessonDemo> {
-  final _values = [-2.0, 100.0, -135.0];
+  final _values = [1.0, 0.0, -30.0];
 
   @override
   Widget build(BuildContext context) {
     final index = widget.lesson;
     final value = _values[index];
     final (label, start, end, low, high, steps) = switch (index) {
-      0 => ('扩边', '收窄', '外扩', -3.0, 3.0, 12),
-      1 => ('涂层厚薄', '薄涂', '厚涂', 0.0, 200.0, 40),
-      _ => ('灯光方向', '−180°', '180°', -180.0, 180.0, 72),
+      0 => ('甲缘留边', '远', '近', 0.0, 4.0, 4),
+      1 => ('刷甲顺序', '起笔', '叠色', 0.0, 3.0, 3),
+      _ => ('磁棒倾角', '左低', '右低', -45.0, 45.0, 6),
     };
-    String describe(double v) {
-      const angles = ['右', '右下', '下', '左下', '左', '左上', '上', '右上'];
-      return switch (index) {
-        0 =>
-          v == 0
-              ? '恰好贴合'
-              : v < 0
-              ? '漏涂  ${v.toStringAsFixed(1)}'
-              : '溢出  +${v.toStringAsFixed(1)}',
-        1 => '厚薄  ${v.round()}%',
-        _ => '${angles[(v / 45).round() % 8]}方光  ${v.round()}°',
-      };
-    }
+    String describe(double v) => switch (index) {
+      0 => const ['留边太宽', '再靠近一点', '留一线空隙', '贴到白线', '刷到皮肤'][v.round()],
+      1 => const ['先刷中间', '补左侧', '补齐右侧', '再薄涂一层'][v.round()],
+      _ => v == 0 ? '水平光带' : '${v < 0 ? "左低" : "右低"} ${v.abs().round()}°',
+    };
 
     const edge = TextStyle(fontSize: 12, color: Color(0xFF73535B));
     return Column(
@@ -55,8 +47,9 @@ class _NailLessonDemoState extends State<NailLessonDemo> {
         ExcludeSemantics(
           child: Row(
             children: [
-              Text(start, style: edge),
+              Expanded(child: Text(start, style: edge)),
               Expanded(
+                flex: 2,
                 child: Text(
                   describe(value),
                   textAlign: TextAlign.center,
@@ -67,7 +60,9 @@ class _NailLessonDemoState extends State<NailLessonDemo> {
                   ),
                 ),
               ),
-              Text(end, style: edge),
+              Expanded(
+                child: Text(end, textAlign: TextAlign.end, style: edge),
+              ),
             ],
           ),
         ),
@@ -112,32 +107,70 @@ class _NailStudy extends CustomPainter {
             canvas.rotate(.1 * side);
             canvas.scale(.71);
           }
-          _nail(canvas, amount: side == 0 ? value / 100 : 1.0 + side);
+          final stage = side == 0
+              ? value.round()
+              : side < 0
+              ? 2
+              : 3;
+          _nail(canvas, stage: stage);
+          if (side == 0 && stage < 3) {
+            _strokeArrow(canvas, const [0.0, -21.0, 21.0][stage]);
+          }
           canvas.restore();
         }
       case 2:
-        final light = Offset.fromDirection(value * math.pi / 180);
-        final ring = Paint()
-          ..color = const Color(0xFFD4AAAF)
-          ..style = PaintingStyle.stroke;
-        canvas.drawCircle(Offset.zero, 63, ring);
-        for (var i = 0; i < 24; i++) {
-          final p = Offset.fromDirection(math.pi * i / 12);
-          canvas.drawLine(p * 63, p * (i.isEven ? 58 : 61), ring);
-        }
+        final angle = value * math.pi / 180;
         canvas.save();
-        canvas.scale(.82);
-        _nail(canvas, light: light);
+        canvas.translate(-60, 0);
+        _nail(canvas, bandAngle: angle, underWand: true);
+        _wand(canvas, angle);
         canvas.restore();
-        final sun = light * 63;
-        canvas.drawCircle(sun, 11, Paint()..color = const Color(0xFFFFFBED));
-        canvas.drawCircle(sun, 5, Paint()..color = const Color(0xFFC47827));
-        ring.color = const Color(0xFFC47827);
-        for (var i = 0; i < 8; i++) {
-          final p = Offset.fromDirection(i * math.pi / 4);
-          canvas.drawLine(sun + p * 7, sun + p * 9, ring);
-        }
+        canvas.translate(60, 0);
+        _nail(canvas, bandAngle: angle);
     }
+    canvas.restore();
+  }
+
+  void _strokeArrow(Canvas canvas, double x) {
+    final pen = Paint()
+      ..color = Colors.white
+      ..strokeWidth = 2
+      ..strokeCap = StrokeCap.round
+      ..style = PaintingStyle.stroke;
+    canvas.drawLine(Offset(x, 31), Offset(x, -30), pen);
+    canvas.drawPath(
+      Path()
+        ..moveTo(x - 5, -23)
+        ..lineTo(x, -30)
+        ..lineTo(x + 5, -23),
+      pen,
+    );
+    canvas.drawCircle(Offset(x, 31), 4, pen..style = PaintingStyle.fill);
+  }
+
+  void _wand(Canvas canvas, double angle) {
+    // A top view of the bar suspended above the first sample.
+    canvas.save();
+    canvas.rotate(angle);
+    final handle = RRect.fromLTRBR(-64, -6, -25, 6, const Radius.circular(5));
+    final head = RRect.fromLTRBR(-43, -13, 43, 13, const Radius.circular(6));
+    final frame = Paint()..color = const Color(0xFF382432);
+    canvas.drawShadow(
+      Path()..addRRect(head),
+      const Color(0xB337152A),
+      6,
+      false,
+    );
+    canvas.drawRRect(handle, frame);
+    canvas.drawRRect(head, frame);
+    final metal = head.deflate(3);
+    canvas.drawRRect(
+      metal,
+      Paint()
+        ..shader = const LinearGradient(
+          colors: [Color(0xFF9D98A6), Color(0xFFFAF4F6), Color(0xFFA8A3B7)],
+        ).createShader(metal.outerRect),
+    );
     canvas.restore();
   }
 
@@ -173,7 +206,8 @@ class _NailStudy extends CustomPainter {
             stops: [0, .27, .72, 1],
           ).createShader(skin),
       );
-      _nail(canvas, expansion: value);
+      _nail(canvas, inset: const [10.0, 6.0, 3.0, 0.0, -3.0][value.round()]);
+      _strokeArrow(canvas, 0);
       canvas.restore();
     }
 
@@ -196,9 +230,10 @@ class _NailStudy extends CustomPainter {
 
   void _nail(
     Canvas canvas, {
-    double? expansion,
-    double amount = 1,
-    Offset? light,
+    double? inset,
+    int stage = 2,
+    double? bandAngle,
+    bool underWand = false,
   }) {
     const bounds = Rect.fromLTWH(-43, -60, 86, 120);
     final shape = standardNailPath(bounds.size).shift(bounds.topLeft);
@@ -233,14 +268,26 @@ class _NailStudy extends CustomPainter {
     canvas.drawOval(const Rect.fromLTWH(-21, 41, 42, 26), ivory);
     canvas.restore();
 
-    final area = bounds.inflate((expansion ?? 0) * 2.7);
+    // Leave room along the skin, keeping the free edge painted.
+    final gap = inset ?? 2;
+    final area = Rect.fromLTRB(
+      bounds.left + gap,
+      bounds.top,
+      bounds.right - gap,
+      bounds.bottom - gap,
+    );
     final polish = standardNailPath(area.size).shift(area.topLeft);
-    if (light == null) {
-      // The same two-stage coverage curve as the try-on shader for a jelly tint.
-      const coverage = .70;
-      final alpha =
-          (coverage + math.max(0, amount - 1) * coverage * (1 - coverage)) *
-          (.32 + .68 * math.min(1, amount));
+    canvas.save();
+    if (stage < 2) {
+      // Show one pass through the middle, then the first side.
+      canvas.clipRect(Rect.fromLTRB(stage == 0 ? -13 : -43, -60, 13, 60));
+    }
+    if (bandAngle == null) {
+      final alpha = inset != null
+          ? .93
+          : stage == 3
+          ? .87
+          : .52;
       glaze(polish, [
         for (final c in const [
           Color(0xFF591329),
@@ -249,7 +296,7 @@ class _NailStudy extends CustomPainter {
           Color(0xFF8A1B44),
           Color(0xFF53102C),
         ])
-          c.withValues(alpha: expansion == null ? alpha : .93),
+          c.withValues(alpha: alpha),
       ]);
     } else {
       glaze(polish, const [
@@ -262,8 +309,8 @@ class _NailStudy extends CustomPainter {
     }
     canvas.save();
     canvas.clipPath(polish);
-    if (light != null) _beam(canvas, light);
-    canvas.translate((light?.dx ?? -1) * 19, (light?.dy ?? -1) * 14);
+    if (bandAngle != null && !underWand) _beam(canvas, bandAngle);
+    canvas.translate(-19, -14);
     canvas.rotate(-.08);
     canvas.drawOval(
       const Rect.fromLTWH(-4, -24, 8, 45),
@@ -281,7 +328,8 @@ class _NailStudy extends CustomPainter {
       Paint()..color = Colors.white70,
     );
     canvas.restore();
-    if (expansion != null) {
+    canvas.restore();
+    if (inset != null) {
       canvas.drawPath(
         shape,
         Paint()
@@ -292,12 +340,10 @@ class _NailStudy extends CustomPainter {
     }
   }
 
-  void _beam(Canvas canvas, Offset light) {
-    // Light moves the reflection across the fixed orientation of the pigment.
-    const axis = Offset(.86, .51);
-    final shift = (axis.dx * light.dx + axis.dy * light.dy) * 19;
-    canvas.rotate(axis.direction);
-    canvas.translate(shift, 0);
+  void _beam(Canvas canvas, double angle) {
+    // Rotate the magnetic stripe independently of the fixed surface reflection.
+    canvas.save();
+    canvas.rotate(angle - math.pi / 2);
     const band = Rect.fromLTWH(-29, -88, 58, 176);
     canvas.drawRect(
       band,
@@ -320,13 +366,12 @@ class _NailStudy extends CustomPainter {
         grain.nextDouble() * 122 - 61,
         grain.nextDouble() * 128 - 64,
       );
-      sparkle.color = (p.dx - shift).abs() < 14
+      sparkle.color = p.dx.abs() < 14
           ? const Color(0xADFFFCF4)
           : const Color(0x54FBD5A6);
-      canvas.drawCircle(p - Offset(shift, 0), grain.nextDouble() * .7, sparkle);
+      canvas.drawCircle(p, grain.nextDouble() * .7, sparkle);
     }
-    canvas.translate(-shift, 0);
-    canvas.rotate(-axis.direction);
+    canvas.restore();
   }
 
   @override

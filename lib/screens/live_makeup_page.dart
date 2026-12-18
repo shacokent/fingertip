@@ -5,6 +5,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 
+import '../models/app_guide.dart';
+import '../widgets/first_use_tip.dart';
 import '../services/makeup_recipes.dart';
 import '../services/photo_makeup.dart';
 import '../widgets/makeup_catalog_picker.dart';
@@ -63,6 +65,19 @@ class _LiveMakeupPageState extends State<LiveMakeupPage>
   String? _error;
   String _notice = '请保持单人入镜';
   Offset? _focus;
+
+  late MakeupPart? _visiblePart = widget.initialPart;
+
+  GuideTopic? get _guideTopic {
+    if (!_cameraAction || _error != null || _covered || !_foreground) {
+      return null;
+    }
+    return switch (_visiblePart) {
+      null => GuideTopic.liveMakeup,
+      MakeupPart.lashes => GuideTopic.lashChoice,
+      _ => GuideTopic.makeupParts,
+    };
+  }
 
   MethodChannel get _channel => widget.cameraChannel;
   bool get _supported =>
@@ -565,6 +580,7 @@ class _LiveMakeupPageState extends State<LiveMakeupPage>
                 height: (constraints.maxHeight * .44).clamp(0, 232),
                 child: MakeupControls(
                   initialPart: widget.initialPart,
+                  onPartChanged: (part) => setState(() => _visiblePart = part),
                   design: _design,
                   recipe: _look,
                   enabled: !_busy && !_closing,
@@ -600,7 +616,7 @@ class _LiveMakeupPageState extends State<LiveMakeupPage>
             ],
           ),
         ),
-      ),
+      ).withFirstUseTip(_guideTopic, top: 52),
     ),
   );
 

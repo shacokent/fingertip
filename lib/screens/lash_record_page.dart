@@ -3,6 +3,8 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 
+import '../models/app_guide.dart';
+import '../widgets/first_use_tip.dart';
 import '../services/lash_map.dart';
 import '../services/local_works.dart';
 import '../services/photo_makeup.dart';
@@ -168,7 +170,7 @@ class _LashRecordPageState extends State<LashRecordPage> {
                 ),
             ],
           ),
-        ),
+        ).withFirstUseTip(_full ? null : GuideTopic.lashCard),
         bottomNavigationBar: _full
             ? null
             : SafeArea(

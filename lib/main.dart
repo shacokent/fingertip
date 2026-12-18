@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'screens/home_page.dart';
+import 'services/guide_preferences.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -19,7 +20,9 @@ void main() {
       'Google MediaPipe Hand and Face Landmarker',
     ], '$notice\n\n$license');
   });
-  runApp(const NailStudioApp());
+  runApp(
+    GuideScope(store: GuidePreferences()..load(), child: const NailStudioApp()),
+  );
 }
 
 class NailStudioApp extends StatelessWidget {

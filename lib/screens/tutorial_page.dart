@@ -29,43 +29,43 @@ class _Lesson {
 }
 
 const _nails = [
-  _Lesson('修准甲缘', '拖动滑杆，看放大镜里的色边。试着让它刚好贴住白线。', [
-    ('先看缝隙', '放大照片，看甲根和两侧。露出一圈原甲说明涂窄了，颜色爬到皮肤上则要往回收。'),
-    ('整圈一起调', '在「甲缘」里点选这片指甲，打开「修边贴合」。整圈都偏窄时才增加「扩边」。'),
-    ('单独补缺角', '只有一处没贴好，就在「放大修边」里轻拖附近的点。缩小看整手，满意后点「确认甲缘」。'),
+  _Lesson('甲缘留边', '从白点向甲尖运笔。看右侧放大图，让颜色和白线之间留一条细缝。', [
+    ('先稳住手', '把练习甲片固定好，手腕靠在桌面上。提起甲油刷，在瓶口刮去刷子一面的多余甲油。'),
+    ('先推再拉', '在甲根前方落笔，轻推刷毛靠近甲根，留一线空隙，再顺着箭头拉向甲尖。'),
+    ('转动甲片补两侧', '把要涂的一侧转向自己，顺着侧边轻刷。左右的留边都要细而均匀，颜色不要碰到皮肤。'),
   ], nail: NailPractice.edges),
-  _Lesson('薄涂叠色', '调节中间甲片的厚薄，看看甲尖的透色有什么变化。', [
-    ('先铺薄色', '选一种颜色，先薄薄铺一层。看甲尖和甲床交界处，保留一点透色会显得轻盈。'),
-    ('再加一层', '想要更饱满，就用同色叠加。在「效果」里从 100% 往右调，观察颜色变深时甲面纹理还剩多少。'),
-    ('对齐整手', '如果只有一片显得太浅，切到「单指」，单独调这片的厚薄。最后把手放远一点看整体。'),
+  _Lesson('薄涂叠色', '看中间甲片如何分三笔上色。左边只涂一层，右边多叠一层，比较甲尖的透色。', [
+    ('先刷中间', '用半透明的玫瑰色甲油练习。放平刷面，让刷毛微微张开，从甲根附近拉向甲尖。'),
+    ('左右各补一笔', '让刷毛和中间的色带稍微重叠，沿两侧分别拉到甲尖。刷到末端时轻轻提笔，避免积色。'),
+    ('干后再叠色', '等第一层普通甲油干后，再薄刷一层。试试只在无名指叠一层同色，做出深浅变化。'),
   ], nail: NailPractice.coat),
-  _Lesson('猫眼光带', '转动灯光，让亮带移到一侧，观察另一侧的底色。', [
-    ('先看底色', '选「猫眼金属」里的款式。先让甲面保留一块暗部，亮带才容易看清。'),
-    ('找光带的位置', '保持光泽不变，在「效果」里调整「灯光」。试试左上光和右下光，留意亮带经过甲面的位置。'),
-    ('最后调光泽', '如果白色高光盖住了细闪，稍微降低「光泽」。用自己的照片练习时会自动选中猫眼款。'),
+  _Lesson('猫眼光带', '左边看磁棒的摆法，右边看移开后的光带。换个角度，比较斜线和横线的效果。', [
+    ('一次练一片', '备好猫眼甲油、配套磁棒和两片练习甲片。先在第一片均匀刷上甲油。'),
+    ('斜放磁棒', '趁甲油还湿，把磁棒的长方形一端斜放在甲面正上方，悬空停稳。停留时间按产品说明掌握。'),
+    ('换个方向比较', '移开磁棒，看看亮带两侧的深浅。第二片刷好后横放磁棒。把两片并排，比较光带方向。'),
   ], nail: NailPractice.catEye),
 ];
 
 const _makeup = [
-  _Lesson('腮红位置', '把腮红从笑肌移到颧骨外侧，观察脸颊的颜色重心。', [
-    ('找落点', '轻轻微笑找到脸颊隆起处，再放松表情。想要圆润感就靠近这里，想拉长线条就把落点往外移。'),
-    ('拍开边缘', '在落点轻拍，余粉顺着颧骨向外扫。最深的颜色留在落点，边缘慢慢淡开。'),
-    ('对比两颊', '试妆时在「面部」里选「腮红」，先把「薄厚」调低。用同一色号比较左右脸，再决定要不要加深。'),
+  _Lesson('腮红位置', '把颜色从笑肌移到颧骨外侧，看看哪种落点让脸颊显得更圆润。', [
+    ('微笑找落点', '微笑找到脸颊鼓起的地方，再放松表情。想要圆润感就从这里开始，想斜着扫就往外移一点。'),
+    ('先点再扫', '刷子轻蘸桃粉色腮红，抖掉浮粉。在落点轻按一下，再用余粉顺着颧骨向外上方扫。'),
+    ('退一步看两边', '正对镜子看两颊的高度和深浅。如果一边有明显色块，用干净的刷子在色块边缘轻轻打圈。'),
   ], makeup: MakeupPart.blush),
-  _Lesson('眼影晕染', '把眼尾的深色慢慢向上晕开，试着保留清晰的睫毛根部。', [
-    ('铺一层浅色', '用浅色从上眼皮中央向两侧轻扫。睁眼确认颜色露出的范围。'),
-    ('加深眼尾', '把深色放在眼尾靠近睫毛根部的位置，向内带到眼皮中央，越往里用量越少。'),
-    ('晕开交界', '用干净的刷子轻扫深浅色交界。试妆时在「眼影」里切换「柔雾」和「加深眼尾」，用同色看层次。'),
+  _Lesson('眼影晕染', '看眼尾深色往上晕开时，睫毛上方和眼窝的颜色有什么不同。', [
+    ('先铺浅色', '准备浅杏和红棕两色。用浅杏色从上眼皮中央向两侧轻扫，睁眼看颜色露出多少。'),
+    ('少量加深眼尾', '用小刷子蘸一点红棕色，轻按在上眼皮外侧三分之一处。沿睫毛上方向内扫，越往里越轻。'),
+    ('只扫深浅交界', '换干净的晕染刷，在两色交界处小幅来回扫。睁眼看，眼尾仍有深色，上方的分界线消失就可以了。'),
   ], makeup: MakeupPart.shadow),
-  _Lesson('唇色过渡', '从咬唇拖到全唇，看看颜色怎么从唇中心铺到唇峰。', [
-    ('先点内唇', '在上下唇靠近唇缝的位置点少量颜色，先留出外沿。'),
-    ('拍出渐变', '从中心向外轻拍，越靠近唇缘用色越少。想要咬唇感，就停在轮廓还柔和的时候。'),
-    ('补全唇峰', '想要全唇效果，沿唇峰向嘴角补齐颜色。试妆时用同一色号切换「咬唇」和「柔雾」，对比唇缘。'),
+  _Lesson('唇色过渡', '用同一支口红练两种画法。观察唇峰从柔和到清晰的变化。', [
+    ('先点唇中央', '用唇刷蘸少量莓果色口红，点在上下唇靠近唇缝的中央，先空出唇缘和嘴角。'),
+    ('向外拍出渐变', '用刷面把颜色从中央向外轻拍，越靠近唇缘越轻。唇心深、唇边浅时停下，看看咬唇效果。'),
+    ('再试全唇', '用刷尖勾出两个唇峰，再从两侧嘴角往中间补齐轮廓。轻抿一下，看看左右嘴角深浅是否一致。'),
   ], makeup: MakeupPart.lipstick),
 ];
 
 enum _Course {
-  nails('美甲教学', '练习修边与甲面配色', Color(0xFFF9EDEF), Color(0xFF803E50), _nails),
+  nails('美甲教学', '练习运笔、叠色和磁棒用法', Color(0xFFF9EDEF), Color(0xFF803E50), _nails),
   makeup('彩妆教学', '掌握落点和晕染层次', Color(0xFFFBF0E6), Color(0xFF80503B), _makeup),
   lashes('美睫教学', '嫁接图解', Color(0xFFF0ECF5), Color(0xFF68517D), []);
 
@@ -113,6 +113,17 @@ class TutorialPage extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
+                const Padding(
+                  padding: EdgeInsets.fromLTRB(4, 0, 4, 16),
+                  child: Text(
+                    '跟着图解练习涂甲、上妆和美睫手法。想查应用操作，请看首页的「使用说明」。',
+                    style: TextStyle(
+                      fontSize: 14,
+                      color: Color(0xFF604F55),
+                      height: 1.55,
+                    ),
+                  ),
+                ),
                 for (final course in _Course.values)
                   Padding(
                     padding: const EdgeInsets.only(bottom: 16),
@@ -142,6 +153,9 @@ class _CourseCard extends StatelessWidget {
     final screen = MediaQuery.sizeOf(context);
     final largeType = MediaQuery.textScalerOf(context).scale(14) > 18;
     final roomy = screen.height >= 800 && screen.width >= 375 && !largeType;
+    final showArt =
+        !largeType ||
+        screen.width >= MediaQuery.textScalerOf(context).scale(22) * 4 + 180;
     final artWidth = largeType
         ? 78.0
         : roomy
@@ -185,22 +199,23 @@ class _CourseCard extends StatelessWidget {
                       ],
                     ),
                   ),
-                  ExcludeSemantics(
-                    child: lashes
-                        ? SizedBox(
-                            width: artWidth,
-                            height: artWidth * .78,
-                            child: const MakeupStyleIllustration(
-                              lashStyle: 2,
-                              lashesOnly: true,
-                              shadow: Color(0xFFB58BA9),
+                  if (showArt)
+                    ExcludeSemantics(
+                      child: lashes
+                          ? SizedBox(
+                              width: artWidth,
+                              height: artWidth * .78,
+                              child: const MakeupStyleIllustration(
+                                lashStyle: 2,
+                                lashesOnly: true,
+                                shadow: Color(0xFFB58BA9),
+                              ),
+                            )
+                          : StudioIllustration(
+                              nails: course == _Course.nails,
+                              width: artWidth,
                             ),
-                          )
-                        : StudioIllustration(
-                            nails: course == _Course.nails,
-                            width: artWidth,
-                          ),
-                  ),
+                    ),
                   Icon(
                     Icons.chevron_right_rounded,
                     color: course.ink,
@@ -405,7 +420,12 @@ class _CoursePage extends StatelessWidget {
                     ],
                   ),
                 ),
-              const SizedBox(height: 24),
+              const Divider(height: 36),
+              const Text(
+                '想先看看效果？',
+                style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+              ),
+              const SizedBox(height: 10),
               Row(
                 children: [
                   Expanded(
@@ -418,7 +438,7 @@ class _CoursePage extends StatelessWidget {
                         ),
                       ),
                       onPressed: () => practice(false),
-                      child: const Text('相册练习'),
+                      child: Text(nails ? '相册试戴' : '相册试妆'),
                     ),
                   ),
                   const SizedBox(width: 12),

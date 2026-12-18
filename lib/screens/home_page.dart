@@ -15,6 +15,7 @@ import 'nail_home_page.dart';
 import 'photo_makeup_page.dart';
 import 'works_page.dart';
 import 'tutorial_page.dart';
+import 'usage_guide_page.dart';
 
 /// No camera, face or hand session is started until the user chooses a source.
 class HomePage extends StatefulWidget {
@@ -27,7 +28,7 @@ class HomePage extends StatefulWidget {
 }
 
 class _HomePageState extends State<HomePage> {
-  String _version = '0.24.0';
+  String _version = '0.25.0';
   bool _opening = false;
 
   @override
@@ -117,6 +118,35 @@ class _HomePageState extends State<HomePage> {
       _opening = false;
     }
   }
+
+  Widget _shortcut(
+    String id,
+    String label,
+    IconData icon,
+    Widget Function() page,
+  ) => Expanded(
+    child: TextButton(
+      key: ValueKey(id),
+      style: TextButton.styleFrom(
+        padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 2),
+      ),
+      onPressed: () {
+        if (!_opening) {
+          Navigator.of(
+            context,
+          ).push<void>(MaterialPageRoute(builder: (_) => page()));
+        }
+      },
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 22),
+          const SizedBox(height: 3),
+          Text(label, textAlign: TextAlign.center),
+        ],
+      ),
+    ),
+  );
 
   @override
   Widget build(BuildContext context) => Scaffold(
@@ -211,51 +241,23 @@ class _HomePageState extends State<HomePage> {
                     const SizedBox(height: 10),
                     Row(
                       children: [
-                        Expanded(
-                          child: TextButton.icon(
-                            key: const ValueKey('home-works'),
-                            onPressed: () {
-                              if (!_opening) {
-                                Navigator.of(context).push<void>(
-                                  MaterialPageRoute(
-                                    builder: (_) => const WorksPage(),
-                                  ),
-                                );
-                              }
-                            },
-                            icon: const Icon(
-                              Icons.collections_outlined,
-                              size: 19,
-                            ),
-                            label: const Text('我的作品'),
-                          ),
+                        _shortcut(
+                          'home-works',
+                          '我的作品',
+                          Icons.collections_outlined,
+                          () => const WorksPage(),
                         ),
-                        const SizedBox(
-                          height: 18,
-                          child: VerticalDivider(
-                            width: 1,
-                            color: Color(0xFFE9DCDF),
-                          ),
+                        _shortcut(
+                          'home-teaching',
+                          '教学',
+                          Icons.auto_stories_outlined,
+                          () => TutorialPage(onPractice: _practice),
                         ),
-                        Expanded(
-                          child: TextButton.icon(
-                            key: const ValueKey('home-teaching'),
-                            onPressed: () {
-                              if (!_opening) {
-                                Navigator.of(context).push<void>(
-                                  MaterialPageRoute(
-                                    builder: (_) =>
-                                        TutorialPage(onPractice: _practice),
-                                  ),
-                                );
-                              }
-                            },
-                            icon: const Icon(
-                              Icons.auto_stories_outlined,
-                              size: 19,
-                            ),
-                            label: const Text('教学'),
-                          ),
+                        _shortcut(
+                          'home-usage-guide',
+                          '使用说明',
+                          Icons.help_outline_rounded,
+                          () => const UsageGuidePage(),
                         ),
                       ],
                     ),
