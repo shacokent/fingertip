@@ -6,6 +6,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../models/app_guide.dart';
+import '../services/guide_preferences.dart';
 import '../widgets/first_use_tip.dart';
 import '../services/makeup_recipes.dart';
 import '../services/makeup_drafts.dart';
@@ -16,6 +17,7 @@ import '../widgets/makeup_catalog_picker.dart';
 import '../widgets/makeup_focus.dart';
 import '../widgets/makeup_retake_button.dart';
 import '../widgets/photo_viewport.dart';
+import '../widgets/practice_spotlight.dart';
 import 'lash_advisor_page.dart';
 import 'lash_studio_page.dart';
 import 'makeup_inspect_page.dart';
@@ -81,6 +83,10 @@ class _PhotoMakeupPageState extends State<PhotoMakeupPage>
   final _viewport = TransformationController();
   final _shareAnchor = GlobalKey();
   final _preview = GlobalKey();
+  final _shadeStrip = GlobalKey();
+  final _lipTab = GlobalKey();
+  bool _offerDetail = false;
+  final _pointButton = GlobalKey();
   _Plan _first = _Plan(const MakeupDesign(), null);
   _Plan? _second;
   bool _useB = false, _comparing = false, _storing = false, _leaving = false;
@@ -116,6 +122,7 @@ class _PhotoMakeupPageState extends State<PhotoMakeupPage>
   GlobalKey _controlsKey = GlobalKey();
 
   int? _activePoint;
+  bool _draggedPoint = false, _practicedPoint = false;
   (MakeupDesign, MakeupRecipe?)? _sliderStart;
   bool _busy = false, _saving = false, _original = false, _pointMode = false;
   String? _error;
@@ -137,6 +144,81 @@ class _PhotoMakeupPageState extends State<PhotoMakeupPage>
   }
 
   bool get _blocked => _busy || _saving || _storing;
+
+  PracticeStep? get _practice {
+    const flow = GuidePractice.makeupDetail;
+    final photo = _photo;
+    if (photo == null ||
+        _blocked ||
+        _original ||
+        _leaving ||
+        _comparing ||
+        _part == MakeupPart.lashes ||
+        GuideScope.of(context)?.shouldPractice(flow) != true) {
+      return null;
+    }
+    if (!_inParts) {
+      if (!_offerDetail || photo.region('outerLips').isEmpty) return null;
+      return PracticeStep(
+        flow: flow,
+        id: 'makeup-open',
+        number: 1,
+        total: 5,
+        title: '试一次局部精修',
+        instruction: '点「唇妆」试着修唇线，也可以选眼妆。',
+        target: _lipTab,
+        reveal: true,
+      );
+    }
+    if (_part == MakeupPart.foundation ||
+        _part == MakeupPart.powder ||
+        _part == MakeupPart.concealer ||
+        makeupPoints(photo, _design, _part).isEmpty) {
+      return null;
+    }
+    if (_design.layer(_part).amount == 0) {
+      return PracticeStep(
+        flow: flow,
+        id: 'makeup-shade',
+        number: 2,
+        total: 5,
+        title: '选一种${_part.label}颜色',
+        instruction: '左右滑动色板，点你喜欢的颜色。',
+        target: _shadeStrip,
+        reveal: true,
+        icon: Icons.palette_outlined,
+      );
+    }
+    if (_pointMode && !_practicedPoint) {
+      return PracticeStep(
+        flow: flow,
+        id: 'makeup-drag',
+        number: 4,
+        total: 5,
+        clearance: 105,
+        title: '拖动白点',
+        instruction: _part == MakeupPart.lipstick
+            ? '按住圈内的白点，顺着唇线轻轻拖动，再松手。'
+            : '按住圈内的白点，轻轻拖到合适的位置，再松手。',
+        target: _preview,
+        motion: _viewport,
+        focusRect: _practicePointRect,
+        icon: Icons.open_with_rounded,
+        actionLabel: '位置已合适',
+        onAction: () => setState(() => _practicedPoint = true),
+      );
+    }
+    return PracticeStep(
+      flow: flow,
+      id: _pointMode ? 'makeup-done' : 'makeup-points',
+      number: _pointMode ? 5 : 3,
+      total: 5,
+      title: _pointMode ? '完成精修' : '微调${_part.label}',
+      instruction: _pointMode ? '还可以拖其他白点。满意后点「完成」。' : '点「微调」放大画面，看看哪里需要修正。',
+      target: _pointButton,
+      reveal: true,
+    );
+  }
 
   @override
   void initState() {
@@ -234,10 +316,11 @@ class _PhotoMakeupPageState extends State<PhotoMakeupPage>
         _controlsKey = GlobalKey();
         _beforePoints = null;
         _inParts = widget.initialPart != null;
+        _offerDetail = !_inParts && !_startInLashes && _draft == null;
         _part = initialPath != null && _startInLashes
             ? MakeupPart.lashes
             : widget.initialPart ?? MakeupPart.foundation;
-        _pointMode = false;
+        _finishPoints();
         _original = false;
       });
       if (_draft?.session?.frame case final frame?) {
@@ -337,6 +420,7 @@ class _PhotoMakeupPageState extends State<PhotoMakeupPage>
       final (design, preset) = from.removeLast();
       _design = design;
       _recipe = preset;
+      _practicedPoint = false;
       _original = false;
     });
   }
@@ -700,7 +784,7 @@ class _PhotoMakeupPageState extends State<PhotoMakeupPage>
       body: SafeArea(
         top: false,
         child: _photo == null ? _empty() : _editor(_photo!),
-      ).withFirstUseTip(_guideTopic, top: 54),
+      ).withFirstUseTip(_guideTopic, top: 54, practice: _practice),
     ),
   );
 
@@ -794,18 +878,14 @@ class _PhotoMakeupPageState extends State<PhotoMakeupPage>
         onStrengthStart: () => _sliderStart = (_design, _recipe),
         onStrengthEnd: _endStrength,
         editingPoints: _pointMode,
-        onTogglePoints: () => setState(() {
-          if (_pointMode) {
-            _finishPoints();
-          } else {
-            _comparing = false;
-            _pointMode = true;
-            _beforePoints = _viewport.value.clone();
-            _zoom();
-          }
-          _original = false;
-        }),
-        onResetPoints: () => _apply(_design.resetPoints(_part), _recipe),
+        shadeStripKey: _shadeStrip,
+        lipTabKey: _lipTab,
+        pointButtonKey: _pointButton,
+        onTogglePoints: _togglePoints,
+        onResetPoints: () {
+          _practicedPoint = false;
+          _apply(_design.resetPoints(_part), _recipe);
+        },
       );
       final bar = Padding(
         padding: const EdgeInsets.fromLTRB(12, 2, 12, 8),
@@ -896,14 +976,7 @@ class _PhotoMakeupPageState extends State<PhotoMakeupPage>
         child: LayoutBuilder(
           builder: (context, constraints) {
             final size = constraints.biggest;
-            final source = Size(
-              photo.image.width.toDouble(),
-              photo.image.height.toDouble(),
-            );
-            final rect = Alignment.center.inscribe(
-              applyBoxFit(BoxFit.contain, source, size).destination,
-              Offset.zero & size,
-            );
+            final rect = _photoRect(photo, size);
             final editing =
                 _pointMode && !_original && !_blocked && !rect.isEmpty;
             final points = editing
@@ -917,14 +990,27 @@ class _PhotoMakeupPageState extends State<PhotoMakeupPage>
                   onPointerDown: !editing
                       ? (_) => _motion.stop()
                       : (event) {
+                          _draggedPoint = false;
                           _activePoint = _nearestPoint(
                             event.localPosition,
                             rect,
                             points,
                           );
                         },
-                  onPointerUp: (_) => _activePoint = null,
-                  onPointerCancel: (_) => _activePoint = null,
+                  onPointerUp: (_) {
+                    _activePoint = null;
+                    if (_draggedPoint &&
+                        !_practicedPoint &&
+                        _design.layer(_part).amount > 0 &&
+                        _practice != null) {
+                      setState(() => _practicedPoint = true);
+                    }
+                    _draggedPoint = false;
+                  },
+                  onPointerCancel: (_) {
+                    _activePoint = null;
+                    _draggedPoint = false;
+                  },
                   child: PhotoViewport(
                     controller: _viewport,
                     minScale: .65,
@@ -939,7 +1025,12 @@ class _PhotoMakeupPageState extends State<PhotoMakeupPage>
                         ? null
                         : (delta) {
                             final index = _activePoint;
-                            if (index == null || index >= points.length) return;
+                            if (index == null ||
+                                index >= points.length ||
+                                delta == Offset.zero) {
+                              return;
+                            }
+                            _draggedPoint = true;
                             final current = makeupPoints(
                               photo,
                               _design,
@@ -1011,15 +1102,7 @@ class _PhotoMakeupPageState extends State<PhotoMakeupPage>
                       builder: (_, _) => CustomPaint(
                         painter: _MakeupPointPainter(
                           points
-                              .map(
-                                (p) => MatrixUtils.transformPoint(
-                                  _viewport.value,
-                                  Offset(
-                                    rect.left + p.dx * rect.width,
-                                    rect.top + p.dy * rect.height,
-                                  ),
-                                ),
-                              )
+                              .map((p) => _screenPoint(rect, p))
                               .toList(growable: false),
                         ),
                       ),
@@ -1193,6 +1276,7 @@ class _PhotoMakeupPageState extends State<PhotoMakeupPage>
       _finishPoints();
       _original = false;
       _inParts = part != null;
+      _offerDetail = false;
       _part = part ?? MakeupPart.foundation;
     });
     final focus = MakeupFocus.forPart(_part);
@@ -1231,25 +1315,78 @@ class _PhotoMakeupPageState extends State<PhotoMakeupPage>
     }
   }
 
+  void _togglePoints() {
+    if (_pointMode && _practicedPoint && _design.layer(_part).amount > 0) {
+      GuideScope.of(context)?.complete(GuidePractice.makeupDetail);
+    }
+    setState(() {
+      if (_pointMode) {
+        _finishPoints();
+      } else {
+        _comparing = false;
+        _pointMode = true;
+        _beforePoints = _viewport.value.clone();
+        _zoom();
+      }
+      _original = false;
+    });
+  }
+
   void _finishPoints() {
     if (_beforePoints case final previous?) _viewport.value = previous;
     _beforePoints = null;
     _activePoint = null;
     _pointMode = false;
+    _draggedPoint = false;
+    _practicedPoint = false;
+  }
+
+  Rect _photoRect(MakeupPhoto photo, Size size) {
+    final source = Size(
+      photo.image.width.toDouble(),
+      photo.image.height.toDouble(),
+    );
+    return Alignment.center.inscribe(
+      applyBoxFit(BoxFit.contain, source, size).destination,
+      Offset.zero & size,
+    );
+  }
+
+  Offset _screenPoint(Rect rect, Offset p) => MatrixUtils.transformPoint(
+    _viewport.value,
+    Offset(rect.left + p.dx * rect.width, rect.top + p.dy * rect.height),
+  );
+
+  // Share projection with painting and hit testing, even after rotating or
+  // pinching the photo. Keep the dragged handle in focus until release.
+  Rect? _practicePointRect(RenderBox box) {
+    final photo = _photo;
+    if (photo == null || !_pointMode) return null;
+    final rect = _photoRect(photo, box.size);
+    final bounds = Offset.zero & box.size;
+    final points = makeupPoints(photo, _design, _part);
+    Offset? best;
+    for (final (index, point) in points.indexed) {
+      final location = _screenPoint(rect, point);
+      if (!bounds.contains(location)) continue;
+      if (index == _activePoint) {
+        best = location;
+        break;
+      }
+      if (best == null ||
+          (location - bounds.center).distanceSquared <
+              (best - bounds.center).distanceSquared) {
+        best = location;
+      }
+    }
+    return best == null ? null : Rect.fromCircle(center: best, radius: 21);
   }
 
   int? _nearestPoint(Offset target, Rect rect, List<Offset> points) {
     int? index;
     var nearest = 19.0 * 19;
     for (var i = 0; i < points.length; i++) {
-      final point = points[i];
-      final screen = MatrixUtils.transformPoint(
-        _viewport.value,
-        Offset(
-          rect.left + point.dx * rect.width,
-          rect.top + point.dy * rect.height,
-        ),
-      );
+      final screen = _screenPoint(rect, points[i]);
       final distance = (screen - target).distanceSquared;
       if (distance <= nearest) {
         nearest = distance;

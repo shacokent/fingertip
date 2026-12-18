@@ -1,11 +1,13 @@
 import 'package:flutter/material.dart';
 
 import '../models/app_guide.dart';
-import '../widgets/first_use_tip.dart';
+import '../services/guide_preferences.dart';
 import '../services/lash_map.dart';
 import '../services/photo_makeup.dart';
+import '../widgets/first_use_tip.dart';
 import '../widgets/lash_stage.dart';
 import '../widgets/makeup_retake_button.dart';
+import '../widgets/practice_spotlight.dart';
 import '../widgets/reveal_selection.dart';
 import '../widgets/makeup_style_illustration.dart';
 import 'lash_guide_page.dart';
@@ -45,6 +47,8 @@ class _LashStudioPageState extends State<LashStudioPage> {
   // Keep the magnification, framing and chosen pin when checking another
   // eye. The shared view gets its own camera, independent from both closeups.
   final _views = List.generate(3, (_) => TransformationController());
+  final _stageTarget = GlobalKey(), _curveTarget = GlobalKey();
+  bool _aligned = false;
   bool _pair = false;
   TransformationController get _viewport =>
       _views[_pair ? 2 : (_right ? 1 : 0)];
@@ -131,6 +135,7 @@ class _LashStudioPageState extends State<LashStudioPage> {
 
   void _move(Offset delta, {bool continuous = false}) {
     if (_active.amount == 0) return;
+    final before = _design;
     if (!_curve) {
       _edit(
         _design.moveLash(widget.photo, _right, delta),
@@ -145,6 +150,7 @@ class _LashStudioPageState extends State<LashStudioPage> {
         continuous: continuous,
       );
     }
+    if (!continuous && _design != before) _advancePractice();
   }
 
   void _nudge(Offset direction) {
@@ -222,7 +228,63 @@ class _LashStudioPageState extends State<LashStudioPage> {
   }
 
   GuideTopic? get _guideTopic =>
-      _tab == _Tab.align && _active.amount > 0 ? GuideTopic.lashDetail : null;
+      _tab == _Tab.align &&
+          _active.amount > 0 &&
+          widget.photo.region('eyeA').length >= 2 &&
+          widget.photo.region('eyeB').length >= 2
+      ? GuideTopic.lashDetail
+      : null;
+
+  void _advancePractice() {
+    final store = GuideScope.of(context);
+    if (store == null || !store.shouldPractice(GuidePractice.lashDetail)) {
+      return;
+    }
+    if (_curve) {
+      store.complete(GuidePractice.lashDetail);
+    } else if (!_aligned) {
+      setState(() => _aligned = true);
+    }
+  }
+
+  PracticeStep? get _practice {
+    if (_guideTopic == null) return null;
+    if (_aligned && !_curve) {
+      return PracticeStep(
+        flow: GuidePractice.lashDetail,
+        id: 'practice-lash-curve',
+        number: 2,
+        total: 3,
+        title: '切换到局部调整',
+        instruction: '点「五点修弧」，单独调整眼头、眼中或眼尾。',
+        target: _curveTarget,
+        reveal: true,
+      );
+    }
+    final eye = _right ? '右眼' : '左眼';
+    return PracticeStep(
+      flow: GuidePractice.lashDetail,
+      id: _curve ? 'practice-lash-pin' : 'practice-lash-move',
+      number: _curve ? 3 : 1,
+      total: 3,
+      title: _curve ? '微调$eye弧度' : '对齐$eye睫毛',
+      instruction: _curve ? '拖动亮区里的圆点，或点选圆点后用方向键微移。' : '在亮区拖动整排睫毛，让它贴近真实睫毛根部。',
+      icon: _curve ? Icons.gesture_rounded : Icons.open_with_rounded,
+      actionLabel: _curve ? '弧度合适' : '已经对齐',
+      onAction: _advancePractice,
+      target: _stageTarget,
+      motion: _viewport,
+      focusRect: (box) => lashPracticeBounds(
+        widget.photo,
+        _design,
+        _viewport,
+        box.size,
+        right: _right,
+        pair: _pair,
+        curve: _curve,
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) => PopScope<LashResult>(
@@ -319,6 +381,7 @@ class _LashStudioPageState extends State<LashStudioPage> {
                   ),
                   const SizedBox(height: 8),
                   Expanded(
+                    key: _stageTarget,
                     child: LashStage(
                       key: ValueKey((_pair, _right)),
                       pair: _pair,
@@ -340,6 +403,10 @@ class _LashStudioPageState extends State<LashStudioPage> {
                       onSelect: (i) => setState(() => _anchor = i),
                       onStart: () => _started = false,
                       onEdit: (d) => _move(d, continuous: true),
+                      onEditEnd: () {
+                        if (_started) _advancePractice();
+                        _started = false;
+                      },
                       onInspect: _inspect,
                     ),
                   ),
@@ -385,7 +452,7 @@ class _LashStudioPageState extends State<LashStudioPage> {
             );
           },
         ),
-      ).withFirstUseTip(_guideTopic, top: 76),
+      ).withFirstUseTip(_guideTopic, top: 76, practice: _practice),
     ),
   );
 
@@ -552,6 +619,7 @@ class _LashStudioPageState extends State<LashStudioPage> {
                 ),
               ),
               Expanded(
+                key: _curveTarget,
                 child: _pill(
                   'lash-curve',
                   '五点修弧',

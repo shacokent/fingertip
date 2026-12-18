@@ -8,6 +8,7 @@ import 'package:offline_nail_demo/screens/usage_guide_page.dart';
 import 'package:offline_nail_demo/services/guide_preferences.dart';
 import 'package:offline_nail_demo/widgets/first_use_tip.dart';
 import 'package:offline_nail_demo/widgets/guide_illustration.dart';
+import 'package:offline_nail_demo/widgets/practice_spotlight.dart';
 
 void main() {
   test(
@@ -29,15 +30,23 @@ void main() {
       store = await start();
       expect(store.shouldShow(GuideTopic.nailEdges), isFalse);
       expect(store.shouldShow(GuideTopic.nailDetail), isFalse);
+      expect(store.shouldPractice(GuidePractice.nailFit), isTrue);
+      store.complete(GuidePractice.nailFit);
+      await store.flushed;
+      store = await start();
+      expect(store.shouldPractice(GuidePractice.nailFit), isFalse);
+      expect(store.shouldPractice(GuidePractice.makeupDetail), isTrue);
       expect(store.shouldShow(GuideTopic.lashChoice), isTrue);
       store.skipAll();
       await store.flushed;
       store = await start();
       expect(store.claim(GuideTopic.lashChoice), isFalse);
+      expect(GuidePractice.values.any(store.shouldPractice), isFalse);
       store.restart();
       await store.flushed;
       store = await start();
       expect(GuideTopic.values.every(store.shouldShow), isTrue);
+      expect(GuidePractice.values.every(store.shouldPractice), isTrue);
       await (root.listSync().single as File).writeAsString('truncated');
       store = await start();
       expect(store.shouldShow(GuideTopic.nailDetail), isTrue);
@@ -62,6 +71,60 @@ void main() {
   }
 
   const delay = Duration(milliseconds: 650);
+  testWidgets(
+    'a spotlight waits for action and remains skippable after rotation',
+    (tester) async {
+      screen(tester, scale: 2);
+      final store = await memoryStore();
+      final key = GlobalKey();
+      await tester.pumpWidget(
+        GuideScope(
+          store: store,
+          child: MaterialApp(
+            home: Scaffold(
+              body: GuidedView(
+                topic: GuideTopic.nailEdges,
+                practice: PracticeStep(
+                  flow: GuidePractice.nailFit,
+                  id: 'example-fit',
+                  number: 3,
+                  total: 6,
+                  title: '对齐甲面方向',
+                  instruction: '左右拖动滑杆，调整到合适的角度。',
+                  target: key,
+                  actionLabel: '角度已合适',
+                  onAction: () {},
+                ),
+                child: Align(
+                  alignment: Alignment.bottomCenter,
+                  child: TextButton(
+                    key: key,
+                    onPressed: () {},
+                    child: const Text('旋转'),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final skip = find.byKey(const ValueKey('practice-skip'));
+      expect(skip.hitTestable(), findsOneWidget);
+      await tester.pump(const Duration(seconds: 30));
+      expect(skip.hitTestable(), findsOneWidget);
+      tester.view.physicalSize = const Size(540, 320);
+      await tester.pumpAndSettle();
+      expect(find.byKey(key).hitTestable(), findsOneWidget);
+      expect(skip.hitTestable(), findsOneWidget);
+      await tester.tap(skip);
+      await tester.pumpAndSettle();
+      expect(store.shouldPractice(GuidePractice.nailFit), isFalse);
+      expect(store.enabled, isTrue);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   final tip = find.byKey(const ValueKey('first-use-tip'));
   testWidgets(
     'only the settled tool prompts, and tapping an editor control still works',

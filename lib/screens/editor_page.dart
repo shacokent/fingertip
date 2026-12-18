@@ -6,6 +6,8 @@ import 'package:flutter/material.dart';
 import 'package:share_plus/share_plus.dart';
 import '../models/app_guide.dart';
 import '../widgets/first_use_tip.dart';
+import '../widgets/practice_spotlight.dart';
+import '../services/guide_preferences.dart';
 import '../models/nail_models.dart';
 import '../models/nail_sets.dart';
 import '../widgets/nail_set_browser.dart';
@@ -92,6 +94,8 @@ enum _ExportChoice { current, pending, share }
 
 enum _EditorTool { styles, sets, finish, edges }
 
+enum _FitCue { turn, refit, manual, finish }
+
 class _Snapshot {
   _Snapshot(
     List<NailRegion> nails,
@@ -125,6 +129,12 @@ class _EditorPageState extends State<EditorPage> {
   late final DiyLibrary _library;
   final _photoTransform = TransformationController();
   final _toolsScroll = ScrollController();
+  final _edgeTab = GlobalKey(), _fitImage = GlobalKey(), _addNail = GlobalKey();
+  final _turnSlider = GlobalKey(), _refitButton = GlobalKey();
+  final _manualTab = GlobalKey(), _fitDone = GlobalKey();
+  _FitCue _fitCue = _FitCue.turn;
+  double? _turnStart;
+  bool _movedHandle = false;
   Size? _photoViewportSize;
   List<DiySavedStyle> _customStyles = [];
   NailStyle _currentStyle = NailStyle.all.first;
@@ -699,9 +709,11 @@ class _EditorPageState extends State<EditorPage> {
           _adding = false;
           _tool = _EditorTool.edges;
           _all = false;
-          _refine = true;
+          _fitCue = _FitCue.turn;
+          _refine = !_guidingFit;
           _resetMaskEditing(nail);
         });
+        if (_guidingFit) return;
         _message(
           nail.label == '局部贴合'
               ? '已按附近甲面贴合，可继续拖动控制点修边。'
@@ -720,6 +732,7 @@ class _EditorPageState extends State<EditorPage> {
         .where((n) => n.enabled && n.contains(point))
         .firstOrNull;
     setState(() {
+      if (_selected != hit?.id) _fitCue = _FitCue.turn;
       _selected = hit?.id;
       if (hit != null) {
         if (_tool == _EditorTool.sets) _tool = _EditorTool.styles;
@@ -734,6 +747,7 @@ class _EditorPageState extends State<EditorPage> {
 
   void _confirmEdge(NailRegion nail) {
     if (_editingLocked || _fitting || _edgeReviewReason(nail) == null) return;
+    _finishFitPractice();
     _remember();
     setState(() {
       _confirmedEdges = {..._confirmedEdges, nail.id};
@@ -818,6 +832,10 @@ class _EditorPageState extends State<EditorPage> {
       }
       final nail = preserveRefitOrientation(fitted, old);
       if (identical(nail, old)) {
+        if (_guidingFit && !_refine) {
+          _fitCue = _FitCue.manual;
+          return;
+        }
         _message('没有找到可靠的新甲缘，已保留当前角度和轮廓，可继续手动修边。');
         return;
       }
@@ -832,12 +850,22 @@ class _EditorPageState extends State<EditorPage> {
         _refine = true;
         _resetMaskEditing(nail);
       });
-      _message('甲缘已更新，保留了您调整的角度和位置。');
+      if (_guidingFit) {
+        _fitCue = _FitCue.turn;
+      } else {
+        _message('甲缘已更新，保留了您调整的角度和位置。');
+      }
     } catch (_) {
-      if (mounted) _message('暂时无法重新贴合，可拖动控制点手动修边。');
+      if (!mounted || generation != _fitGeneration) return;
+      if (_guidingFit && !_refine) {
+        _fitCue = _FitCue.manual;
+      } else {
+        _message('暂时无法重新贴合，可拖动控制点手动修边。');
+      }
     } finally {
       if (mounted && generation == _fitGeneration) {
         setState(() => _fitting = false);
+        if (_refine && _guidingFit) _focusSelected();
       }
     }
   }
@@ -987,6 +1015,178 @@ class _EditorPageState extends State<EditorPage> {
     );
   }
 
+  bool get _guidingFit =>
+      GuideScope.of(context)?.shouldPractice(GuidePractice.nailFit) ?? false;
+
+  // Recompute the frame in the same fitted image space as PhotoViewport.
+  // The example is a suggestion: tapping any actual nail can start the edit.
+  Rect? _practiceArea(RenderBox box) {
+    final natural = Size(
+      widget.analysis.width.toDouble(),
+      widget.analysis.height.toDouble(),
+    );
+    final view = Offset.zero & box.size;
+    final fitted = applyBoxFit(BoxFit.contain, natural, box.size).destination;
+    final origin = Alignment.center.inscribe(fitted, view).topLeft;
+    final scale = fitted.width / natural.width;
+    final selected = _selectedNail;
+    Rect? best;
+    for (final nail in _nails) {
+      if (!nail.enabled || (selected != null && selected != nail)) continue;
+      final at = origin + nail.center * scale;
+      final transform = _photoTransform.value.clone()
+        ..translateByDouble(at.dx, at.dy, 0, 1)
+        ..rotateZ(nail.angle);
+      final rect = MatrixUtils.transformRect(
+        transform,
+        Rect.fromCenter(
+          center: Offset.zero,
+          width: nail.width * scale,
+          height: nail.height * scale,
+        ),
+      );
+      if (!view.contains(rect.center)) continue;
+      if (best == null ||
+          (rect.center - view.center).distance <
+              (best.center - view.center).distance) {
+        best = rect;
+      }
+    }
+    if (best == null) return view.deflate(10);
+    return best.inflate(10).intersect(view);
+  }
+
+  PracticeStep? _fitPractice(int count) {
+    if (!_guidingFit || _saveBlocked || _comparing || _typing || _original) {
+      return null;
+    }
+    const flow = GuidePractice.nailFit;
+    if (!_adjust) {
+      if (_tool != _EditorTool.styles) return null;
+      return PracticeStep(
+        flow: flow,
+        id: 'fit-open',
+        number: 1,
+        total: 6,
+        target: _edgeTab,
+        title: '试一次单片精修',
+        instruction: '点「甲缘」，试着调方向、贴合和修边。',
+      );
+    }
+    final nail = _selectedNail;
+    if (_adding || (count == 0 && nail == null)) {
+      return PracticeStep(
+        flow: flow,
+        id: _adding ? 'fit-place' : 'fit-add',
+        number: 2,
+        total: 6,
+        target: _adding ? _fitImage : _addNail,
+        reveal: !_adding,
+        title: _adding ? '点一下甲面中心' : '先补选一片',
+        instruction: _adding ? '在照片里点指甲中心，等待贴合后再调方向。' : '点「补选」，就可以在照片里指定一片甲面。',
+      );
+    }
+    if (nail == null) {
+      return PracticeStep(
+        flow: flow,
+        id: 'fit-select',
+        clearance: 92,
+        number: 2,
+        total: 6,
+        target: _fitImage,
+        focusRect: _practiceArea,
+        motion: _photoTransform,
+        title: '选一片指甲',
+        instruction: '点亮框内的甲面，也可以选其他指甲。',
+      );
+    }
+    if (!_refine) {
+      if (_fitCue == _FitCue.manual) {
+        return PracticeStep(
+          flow: flow,
+          id: 'fit-manual',
+          number: 4,
+          total: 6,
+          target: _manualTab,
+          reveal: true,
+          title: '改用手动修边',
+          instruction: '已保留当前角度。点「修边贴合」，用圆点对齐甲缘。',
+        );
+      }
+      if (_fitCue == _FitCue.turn) {
+        return PracticeStep(
+          flow: flow,
+          id: 'fit-turn',
+          number: 3,
+          total: 6,
+          target: _turnSlider,
+          reveal: true,
+          icon: Icons.rotate_right_rounded,
+          title: '对齐甲面方向',
+          instruction: '左右拖动「旋转」，让甲片对准指尖。',
+          actionLabel: '角度已合适',
+          onAction: () => setState(() => _fitCue = _FitCue.refit),
+        );
+      }
+      return PracticeStep(
+        flow: flow,
+        id: 'fit-refit',
+        number: 4,
+        total: 6,
+        target: _refitButton,
+        reveal: true,
+        icon: Icons.auto_fix_high_rounded,
+        title: '按当前角度贴合',
+        instruction: '点「重新贴合」，沿刚才的方向重新寻找甲缘。',
+        actionLabel: '直接手动修边',
+        onAction: () => _startManual(nail),
+      );
+    }
+    if (_fitCue != _FitCue.finish) {
+      return PracticeStep(
+        flow: flow,
+        id: 'fit-drag',
+        number: 5,
+        total: 6,
+        target: _fitImage,
+        focusRect: _practiceArea,
+        motion: _photoTransform,
+        icon: Icons.pan_tool_alt_rounded,
+        title: '微调甲缘',
+        instruction: '拖白点贴合甲缘，双指可放大查看。',
+        actionLabel: '边缘已贴合',
+        onAction: () => setState(() => _fitCue = _FitCue.finish),
+      );
+    }
+    final label = _edgeReviewReason(nail) == null ? '完成' : '确认甲缘';
+    return PracticeStep(
+      flow: flow,
+      id: 'fit-finish',
+      number: 6,
+      total: 6,
+      target: _fitDone,
+      reveal: true,
+      title: '检查这片甲面',
+      icon: Icons.check_rounded,
+      instruction: '确认颜色没超出指甲，点「$label」回到试戴。',
+    );
+  }
+
+  void _startManual(NailRegion nail) {
+    setState(() {
+      _refine = true;
+      _fitCue = _FitCue.turn;
+      _resetMaskEditing(nail);
+    });
+    if (_guidingFit) _focusSelected();
+  }
+
+  void _finishFitPractice() {
+    if (!_guidingFit) return;
+    GuideScope.of(context)?.complete(GuidePractice.nailFit);
+    _resetPhotoZoom();
+  }
+
   GuideTopic? _guideTopic(int count) {
     if (_saveBlocked || _original || _adding) return null;
     if (_adjust) {
@@ -1005,6 +1205,7 @@ class _EditorPageState extends State<EditorPage> {
   }
 
   Widget _editor(int count, NailRenderer? renderer, List<int> pending) {
+    final practice = _fitPractice(count);
     return Scaffold(
       appBar: AppBar(
         titleSpacing: 0,
@@ -1084,6 +1285,7 @@ class _EditorPageState extends State<EditorPage> {
                 borderRadius: BorderRadius.circular(24),
               ),
               child: Stack(
+                key: _fitImage,
                 children: [
                   Positioned.fill(
                     child: LayoutBuilder(
@@ -1300,7 +1502,7 @@ class _EditorPageState extends State<EditorPage> {
             tools: _toolPanel(count),
           ),
         ),
-      ).withFirstUseTip(_guideTopic(count), top: 58),
+      ).withFirstUseTip(_guideTopic(count), top: 58, practice: practice),
     );
   }
 
@@ -1367,6 +1569,7 @@ class _EditorPageState extends State<EditorPage> {
     setState(() {
       if (tool == _EditorTool.edges) _compareWith = null;
       _tool = tool;
+      _fitCue = _FitCue.turn;
       _adding = false;
       _refine = false;
       _coatGestureScope = null;
@@ -1390,6 +1593,7 @@ class _EditorPageState extends State<EditorPage> {
         ])
           Expanded(
             child: Tooltip(
+              key: tool == _EditorTool.edges ? _edgeTab : null,
               message: tooltip,
               child: Semantics(
                 selected: tool == _tool,
@@ -1525,6 +1729,7 @@ class _EditorPageState extends State<EditorPage> {
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16),
           child: TextButton.icon(
+            key: _addNail,
             onPressed: _renderer == null
                 ? null
                 : () => setState(() {
@@ -1794,6 +1999,7 @@ class _EditorPageState extends State<EditorPage> {
                     dragStartBehavior: DragStartBehavior.down,
                     onPanStart: (_) {
                       if (_editingLocked || _fitting) return;
+                      _movedHandle = false;
                       _remember();
                       final current = _selectedNail;
                       if (current != null) {
@@ -1826,6 +2032,9 @@ class _EditorPageState extends State<EditorPage> {
                         next.dx.clamp(.005, .995),
                         next.dy.clamp(.005, .995),
                       );
+                      if (nextPoints[i] != _contourPoints[i]) {
+                        _movedHandle = true;
+                      }
                       setState(() {
                         _contourPoints = nextPoints;
                         _edgeExpansion = 0;
@@ -1837,6 +2046,11 @@ class _EditorPageState extends State<EditorPage> {
                       );
                       _maskBase = updated;
                       unawaited(_replaceMask(updated));
+                    },
+                    onPanEnd: (_) {
+                      if (_movedHandle && _guidingFit) {
+                        setState(() => _fitCue = _FitCue.finish);
+                      }
                     },
                     child: Container(
                       width: hitSize,
@@ -1895,6 +2109,7 @@ class _EditorPageState extends State<EditorPage> {
       double max,
       void Function(double) change,
     ) => Row(
+      key: label == '旋转' ? _turnSlider : null,
       children: [
         SizedBox(
           width: 35,
@@ -1906,8 +2121,14 @@ class _EditorPageState extends State<EditorPage> {
             value: value.clamp(min, max),
             min: min,
             max: max,
-            onChangeStart: (_) {
+            onChangeStart: (start) {
+              if (label == '旋转') _turnStart = start;
               _remember();
+            },
+            onChangeEnd: (end) {
+              if (label == '旋转' && _turnStart != end && _guidingFit) {
+                setState(() => _fitCue = _FitCue.refit);
+              }
             },
             onChanged: (value) {
               if (_editingLocked || _fitting) return;
@@ -1953,26 +2174,29 @@ class _EditorPageState extends State<EditorPage> {
                 },
                 child: const Text('删除'),
               ),
-              if (review != null)
-                TextButton(
-                  key: const ValueKey('nail-edge-confirm'),
-                  onPressed: _fitting ? null : () => _confirmEdge(nail),
-                  child: const Text('确认甲缘'),
-                )
-              else
-                TextButton(
-                  onPressed: () {
-                    setState(() {
-                      _tool = _EditorTool.styles;
-                      _adding = false;
-                      _refine = false;
-                      _fitGeneration++;
-                      _fitting = false;
-                    });
-                    _resetToolsScroll();
-                  },
-                  child: const Text('完成'),
-                ),
+              KeyedSubtree(
+                key: _fitDone,
+                child: review != null
+                    ? TextButton(
+                        key: const ValueKey('nail-edge-confirm'),
+                        onPressed: _fitting ? null : () => _confirmEdge(nail),
+                        child: const Text('确认甲缘'),
+                      )
+                    : TextButton(
+                        onPressed: () {
+                          _finishFitPractice();
+                          setState(() {
+                            _tool = _EditorTool.styles;
+                            _adding = false;
+                            _refine = false;
+                            _fitGeneration++;
+                            _fitting = false;
+                          });
+                          _resetToolsScroll();
+                        },
+                        child: const Text('完成'),
+                      ),
+              ),
             ],
           ),
           Wrap(
@@ -1984,29 +2208,33 @@ class _EditorPageState extends State<EditorPage> {
                 selected: !_refine,
                 onSelected: (_) => setState(() {
                   _refine = false;
+                  _fitCue = _FitCue.turn;
                 }),
                 visualDensity: VisualDensity.compact,
               ),
-              ChoiceChip(
-                key: const ValueKey('refine-nail-contour'),
-                label: const Text('修边贴合', style: TextStyle(fontSize: 11)),
-                selected: _refine,
-                onSelected: (_) => setState(() {
-                  _refine = true;
-                  _resetMaskEditing(nail);
-                }),
-                visualDensity: VisualDensity.compact,
-              ),
-              TextButton.icon(
-                key: const ValueKey('refit-nail'),
-                onPressed: _fitting ? null : _refitSelected,
-                icon: const Icon(Icons.auto_fix_high_rounded, size: 15),
-                label: Text(
-                  _fitting ? '贴合中' : '重新贴合',
-                  style: const TextStyle(fontSize: 11),
-                ),
-                style: TextButton.styleFrom(
+              KeyedSubtree(
+                key: _manualTab,
+                child: ChoiceChip(
+                  key: const ValueKey('refine-nail-contour'),
+                  label: const Text('修边贴合', style: TextStyle(fontSize: 11)),
+                  selected: _refine,
+                  onSelected: (_) => _startManual(nail),
                   visualDensity: VisualDensity.compact,
+                ),
+              ),
+              KeyedSubtree(
+                key: _refitButton,
+                child: TextButton.icon(
+                  key: const ValueKey('refit-nail'),
+                  onPressed: _fitting ? null : _refitSelected,
+                  icon: const Icon(Icons.auto_fix_high_rounded, size: 15),
+                  label: Text(
+                    _fitting ? '贴合中' : '重新贴合',
+                    style: const TextStyle(fontSize: 11),
+                  ),
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                  ),
                 ),
               ),
             ],

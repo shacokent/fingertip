@@ -114,6 +114,49 @@ class LashEyePainter extends CustomPainter {
 
 enum LashTool { move, curve, view }
 
+List<Offset> _lashRoots(
+  MakeupPhoto photo,
+  MakeupDesign design,
+  bool right,
+  Rect frame,
+) => makeupPoints(photo, design, MakeupPart.lashes)
+    .skip(right ? 5 : 0)
+    .take(5)
+    .map((p) => frame.topLeft + Offset(frame.width * p.dx, frame.height * p.dy))
+    .toList();
+
+Offset _pinOffset(Size size) =>
+    Offset(0, (size.height * .16).clamp(26.0, 52.0));
+
+/// Keep the cutout on the edited eye even in a rotated or magnified pair.
+/// The pins are offset in screen space, just like the actual hit targets.
+Rect? lashPracticeBounds(
+  MakeupPhoto photo,
+  MakeupDesign design,
+  TransformationController viewport,
+  Size size, {
+  required bool right,
+  required bool pair,
+  required bool curve,
+}) {
+  if (size.isEmpty) return null;
+  final frame = pair
+      ? lashPairFrame(photo, size)
+      : eyeFrame(photo, size, right);
+  final roots = _lashRoots(photo, design, right, frame);
+  if (roots.length != 5) return null;
+  Rect? bounds;
+  for (final point in roots) {
+    final root = MatrixUtils.transformPoint(viewport.value, point);
+    final area = curve
+        ? Rect.fromPoints(root, root + _pinOffset(size)).inflate(19)
+        : Rect.fromCenter(center: root, width: 44, height: 86);
+    bounds = bounds?.expandToInclude(area) ?? area;
+  }
+  final visible = bounds!.intersect(Offset.zero & size);
+  return visible.isEmpty ? null : visible;
+}
+
 class LashStage extends StatefulWidget {
   const LashStage({
     super.key,
@@ -125,6 +168,7 @@ class LashStage extends StatefulWidget {
     required this.onSelect,
     required this.onEdit,
     required this.onStart,
+    this.onEditEnd,
     required this.onInspect,
     required this.viewport,
     required this.pair,
@@ -141,6 +185,7 @@ class LashStage extends StatefulWidget {
   final ValueChanged<int> onSelect;
   final ValueChanged<Offset> onEdit;
   final VoidCallback onStart, onInspect;
+  final VoidCallback? onEditEnd;
   final TransformationController viewport;
 
   @override
@@ -171,17 +216,9 @@ class _LashStageState extends State<LashStage> {
       final control = widget.viewport;
       final pointMode = widget.tool == LashTool.curve && !original;
       final points = pointMode
-          ? makeupPoints(widget.photo, widget.design, MakeupPart.lashes)
-                .skip(widget.right ? 5 : 0)
-                .take(5)
-                .map(
-                  (p) =>
-                      frame.topLeft +
-                      Offset(frame.width * p.dx, frame.height * p.dy),
-                )
-                .toList()
+          ? _lashRoots(widget.photo, widget.design, widget.right, frame)
           : const <Offset>[];
-      final handles = Offset(0, (size.height * .16).clamp(26.0, 52.0));
+      final handles = _pinOffset(size);
       Offset screen(Offset p) => MatrixUtils.transformPoint(control.value, p);
       void touch(PointerDownEvent event) {
         if (_pointer != null) return;
@@ -215,7 +252,10 @@ class _LashStageState extends State<LashStage> {
       void end(PointerEvent e) {
         if (_pointer != e.pointer) return;
         _pointer = null;
-        if (_moving) setState(() => _moving = false);
+        if (_moving) {
+          setState(() => _moving = false);
+          if (e is PointerUpEvent) widget.onEditEnd?.call();
+        }
       }
 
       final inEdit = widget.tool != LashTool.view && !original;

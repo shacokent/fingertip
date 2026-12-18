@@ -6,6 +6,22 @@ import 'package:path_provider/path_provider.dart';
 
 import '../models/app_guide.dart';
 
+// Separate keys let someone who saw the old text tips try the hands-on
+// guide once, while still respecting the global opt-out.
+enum GuidePractice {
+  nailFit([GuideTopic.nailStyles, GuideTopic.nailEdges, GuideTopic.nailDetail]),
+  makeupDetail([
+    GuideTopic.photoMakeup,
+    GuideTopic.makeupParts,
+    GuideTopic.makeupDetail,
+  ]),
+  lashDetail([GuideTopic.lashDetail]);
+
+  const GuidePractice(this.topics);
+  final List<GuideTopic> topics;
+  String get storageKey => 'practice.$name';
+}
+
 /// The app owns one store above the navigator. Only topic names and the
 /// opt-out live here. Neither the photos nor any editing state are needed.
 class GuidePreferences extends ChangeNotifier {
@@ -48,6 +64,17 @@ class GuidePreferences extends ChangeNotifier {
 
   bool shouldShow(GuideTopic topic) =>
       ready && enabled && !_seen.contains(topic.name);
+
+  bool shouldPractice(GuidePractice flow) =>
+      ready && enabled && !_seen.contains(flow.storageKey);
+
+  void complete(GuidePractice flow) {
+    if (!shouldPractice(flow)) return;
+    _seen.add(flow.storageKey);
+    _seen.addAll(flow.topics.map((t) => t.name));
+    _save();
+    notifyListeners();
+  }
 
   bool claim(GuideTopic topic) {
     if (!shouldShow(topic)) return false;

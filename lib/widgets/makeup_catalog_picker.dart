@@ -39,6 +39,9 @@ class MakeupControls extends StatefulWidget {
     this.editingPoints = false,
     this.onTogglePoints,
     this.onResetPoints,
+    this.shadeStripKey,
+    this.pointButtonKey,
+    this.lipTabKey,
     this.recipes,
     this.onLashStudio,
     this.onLashAdvice,
@@ -59,6 +62,7 @@ class MakeupControls extends StatefulWidget {
   final ValueChanged<MakeupPart?>? onPartChanged;
   final bool editingPoints;
   final VoidCallback? onTogglePoints, onResetPoints;
+  final GlobalKey? shadeStripKey, pointButtonKey, lipTabKey;
   final MakeupRecipes? recipes;
   final Future<bool?> Function(bool right)? onLashStudio;
   final Future<({bool? right})?> Function(bool? right)? onLashAdvice;
@@ -310,6 +314,7 @@ class _MakeupControlsState extends State<MakeupControls> {
                 _section == section,
                 _enabled ? () => _showSection(section) : null,
                 primary: true,
+                key: section == _Section.lips ? widget.lipTabKey : null,
                 compact: compact,
               ),
           ],
@@ -845,6 +850,7 @@ class _MakeupControlsState extends State<MakeupControls> {
         if (_part != MakeupPart.lashes && _part.palette.length > 1)
           MakeupShadePicker(
             part: _part,
+            stripKey: widget.shadeStripKey,
             selectedColor: effect.amount > 0 ? effect.color : null,
             onSelect: _enabled
                 ? (color) => _changeLayer(
@@ -958,6 +964,7 @@ class _MakeupControlsState extends State<MakeupControls> {
             Tooltip(
               message: widget.editingPoints ? '完成调点' : '多点微调',
               child: TextButton(
+                key: widget.pointButtonKey,
                 style: TextButton.styleFrom(
                   minimumSize: const Size(48, 44),
                   padding: EdgeInsets.zero,
@@ -1012,9 +1019,11 @@ Widget _choice(
   VoidCallback? onTap, {
   bool primary = false,
   bool compact = false,
+  Key? key,
 }) {
   const accent = Color(0xff803e50);
   return RevealSelection(
+    key: key,
     selected: selected,
     child: Semantics(
       button: true,
@@ -1142,11 +1151,13 @@ class _NameRecipeDialogState extends State<_NameRecipeDialog> {
 class MakeupShadePicker extends StatefulWidget {
   const MakeupShadePicker({
     super.key,
+    this.stripKey,
     required this.part,
     required this.selectedColor,
     required this.onSelect,
   });
 
+  final GlobalKey? stripKey;
   final MakeupPart part;
   final Color? selectedColor;
   final ValueChanged<Color>? onSelect;
@@ -1198,18 +1209,23 @@ class _MakeupShadePickerState extends State<MakeupShadePicker> {
                 onSelect == null ? null : () => setState(() => _family = index),
               ),
           ], key: ValueKey(widget.part)),
-        _catalogStrip([
-          for (final index in indices)
-            RevealSelection(
-              selected: palette[index] == widget.selectedColor,
-              child: MakeupShadeSwatch(
-                color: palette[index],
-                label: widget.part.shadeName(index),
+        KeyedSubtree(
+          key: widget.stripKey,
+          child: _catalogStrip([
+            for (final index in indices)
+              RevealSelection(
                 selected: palette[index] == widget.selectedColor,
-                onTap: onSelect == null ? null : () => onSelect(palette[index]),
+                child: MakeupShadeSwatch(
+                  color: palette[index],
+                  label: widget.part.shadeName(index),
+                  selected: palette[index] == widget.selectedColor,
+                  onTap: onSelect == null
+                      ? null
+                      : () => onSelect(palette[index]),
+                ),
               ),
-            ),
-        ], key: ValueKey((widget.part, _family))),
+          ], key: ValueKey((widget.part, _family))),
+        ),
       ],
     );
   }

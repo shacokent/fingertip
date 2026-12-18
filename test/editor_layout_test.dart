@@ -10,10 +10,12 @@ import 'package:offline_nail_demo/models/nail_models.dart';
 import 'package:offline_nail_demo/screens/editor_page.dart';
 import 'package:offline_nail_demo/screens/diy_studio_page.dart';
 import 'package:offline_nail_demo/services/diy_library.dart';
+import 'package:offline_nail_demo/services/guide_preferences.dart';
 import 'package:offline_nail_demo/services/nail_renderer.dart';
 import 'package:offline_nail_demo/widgets/inline_style_browser.dart';
 import 'package:offline_nail_demo/widgets/nail_comparison.dart';
 import 'package:offline_nail_demo/widgets/photo_viewport.dart';
+import 'package:offline_nail_demo/widgets/practice_spotlight.dart';
 
 void main() {
   late Directory temporary;
@@ -858,6 +860,114 @@ void main() {
   );
 
   testWidgets(
+    'first fit guides real rotation, refit and contour gestures only once',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(360, 740);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      final guides = GuidePreferences(directory: () async => temporary);
+      await tester.runAsync(guides.load);
+      final spotlight = find.byKey(const ValueKey('practice-spotlight'));
+      final steps = <String>{};
+      Future<void> nextStep() async {
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 850));
+        await tester.pumpAndSettle();
+        expect(spotlight, findsOneWidget);
+        expect(find.byKey(const ValueKey('first-use-tip')), findsNothing);
+        final overlay = tester.widget<PracticeSpotlight>(
+          find.byType(PracticeSpotlight),
+        );
+        expect(overlay.step.flow, GuidePractice.nailFit);
+        expect(steps.add(overlay.step.id), isTrue, reason: overlay.step.id);
+        expect(guides.shouldPractice(GuidePractice.nailFit), isTrue);
+      }
+
+      var refits = 0;
+      await _open(
+        tester,
+        library,
+        guides: guides,
+        refit: (current) async {
+          refits++;
+          return current.copyWith(width: 18, height: 27, angle: -.36);
+        },
+      );
+      await nextStep();
+      await tester.tap(find.byKey(const ValueKey('nail-tool-edges')));
+      await nextStep();
+      await tester.tapAt(tester.getCenter(find.byType(NailScene)));
+      await nextStep();
+      expect(_scene(tester).selectedId, 0);
+      // The guide itself must scroll the slider and the refit button into
+      // view. Calling ensureVisible or the slider callback would mask bugs.
+      final rotation = find.byKey(const ValueKey('nail-adjust-旋转'));
+      expect(rotation.hitTestable(), findsOneWidget);
+      await tester.drag(rotation, const Offset(32, 0));
+      await nextStep();
+      final angle = _scene(tester).nails.single.angle;
+      expect(angle, greaterThan(0));
+      final refit = find.byKey(const ValueKey('refit-nail'));
+      expect(refit.hitTestable(), findsOneWidget);
+      await tester.tap(refit);
+      final point = find.byKey(const ValueKey('contour-point-2'));
+      await _until(tester, () => point.evaluate().isNotEmpty);
+      await nextStep();
+      expect(refits, 1);
+      final fitted = _scene(tester).nails.single;
+      expect(fitted.angle, angle);
+      expect(point.hitTestable(), findsOneWidget);
+      await tester.drag(point, const Offset(-26, 0));
+      await nextStep();
+      expect(
+        _same(fitted.maskRgba, _scene(tester).nails.single.maskRgba),
+        isFalse,
+      );
+      await tester.tap(find.widgetWithText(TextButton, '完成'));
+      await tester.pumpAndSettle();
+      expect(spotlight, findsNothing);
+      expect(_scene(tester).outlines, isFalse);
+      expect(guides.shouldPractice(GuidePractice.nailFit), isFalse);
+      await _close(tester);
+
+      await _flushGuides(tester, guides);
+      final reopened = GuidePreferences(directory: () async => temporary);
+      await tester.runAsync(reopened.load);
+      await _open(tester, library, guides: reopened);
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pumpAndSettle();
+      expect(spotlight, findsNothing);
+      expect(find.byKey(const ValueKey('first-use-tip')), findsNothing);
+      expect(tester.takeException(), isNull);
+      await _close(tester);
+    },
+  );
+
+  testWidgets('skipping nail practice preserves the nail and makeup guides', (
+    tester,
+  ) async {
+    final guides = GuidePreferences(directory: () async => temporary);
+    await tester.runAsync(guides.load);
+    await _open(tester, library, guides: guides);
+    final initial = _scene(tester).nails.single;
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('practice-skip')));
+    await tester.pumpAndSettle();
+    expect(guides.shouldPractice(GuidePractice.nailFit), isFalse);
+    expect(guides.shouldPractice(GuidePractice.makeupDetail), isTrue);
+    await tester.tap(find.byKey(const ValueKey('nail-tool-edges')));
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.byKey(const ValueKey('practice-spotlight')), findsNothing);
+    expect(find.byKey(const ValueKey('first-use-tip')), findsNothing);
+    expect(_scene(tester).nails.single, same(initial));
+    await _close(tester);
+    await _flushGuides(tester, guides);
+  });
+
+  testWidgets(
     'refitting keeps the user rotation and undo restores the prior mask',
     (tester) async {
       var calls = 0;
@@ -1002,26 +1112,36 @@ Future<void> _open(
   Map<int, NailEdgeReviewReason> edgeReview = const {},
   Future<String?> Function()? pickImage,
   Future<NailRegion> Function(NailRegion current)? refit,
+  GuidePreferences? guides,
 }) async {
-  await tester.pumpWidget(
-    MaterialApp(
-      builder: (context, child) => MediaQuery(
-        data: MediaQuery.of(
-          context,
-        ).copyWith(textScaler: TextScaler.linear(textScale)),
-        child: child!,
-      ),
-      home: EditorPage(
-        analysis: _analysis(twoNails: twoNails, edgeReview: edgeReview),
-        practice: practice,
-        library: library,
-        diyImagePicker: pickImage,
-        refitNail: refit,
-      ),
+  final app = MaterialApp(
+    builder: (context, child) => MediaQuery(
+      data: MediaQuery.of(
+        context,
+      ).copyWith(textScaler: TextScaler.linear(textScale)),
+      child: child!,
     ),
+    home: EditorPage(
+      analysis: _analysis(twoNails: twoNails, edgeReview: edgeReview),
+      practice: practice,
+      library: library,
+      diyImagePicker: pickImage,
+      refitNail: refit,
+    ),
+  );
+  await tester.pumpWidget(
+    guides == null ? app : GuideScope(store: guides, child: app),
   );
   await _until(tester, () => find.byType(NailScene).evaluate().isNotEmpty);
   await _ticks(tester, 3);
+}
+
+Future<void> _flushGuides(WidgetTester tester, GuidePreferences guides) async {
+  // The editor starts these writes on the binding's clock. Pump its
+  // microtasks between the real file operations as we do for mask uploads.
+  var done = false;
+  guides.flushed.then((_) => done = true);
+  await _until(tester, () => done);
 }
 
 Future<void> _tapVisible(WidgetTester tester, Finder target) async {

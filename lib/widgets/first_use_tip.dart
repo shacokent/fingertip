@@ -5,10 +5,14 @@ import 'package:flutter/material.dart';
 import '../models/app_guide.dart';
 import '../screens/usage_guide_page.dart';
 import '../services/guide_preferences.dart';
+import 'practice_spotlight.dart';
 
 extension FirstUse on Widget {
-  Widget withFirstUseTip(GuideTopic? topic, {double top = 8}) =>
-      GuidedView(topic: topic, top: top, child: this);
+  Widget withFirstUseTip(
+    GuideTopic? topic, {
+    double top = 8,
+    PracticeStep? practice,
+  }) => GuidedView(topic: topic, top: top, practice: practice, child: this);
 }
 
 /// Keeps the editor mounted at the same size and position while a short hint
@@ -19,8 +23,10 @@ class GuidedView extends StatefulWidget {
     required this.topic,
     required this.child,
     this.top = 8,
+    this.practice,
   });
   final GuideTopic? topic;
+  final PracticeStep? practice;
   final Widget child;
   final double top;
 
@@ -34,6 +40,18 @@ class _GuidedViewState extends State<GuidedView> with WidgetsBindingObserver {
   bool _visible = false;
   bool _current = false;
   bool _active = true;
+  final _touches = <int>{};
+
+  PracticeStep? get _practice {
+    final step = widget.practice;
+    if (step == null ||
+        !_active ||
+        !_current ||
+        _store?.shouldPractice(step.flow) != true) {
+      return null;
+    }
+    return step;
+  }
 
   @override
   void initState() {
@@ -55,7 +73,8 @@ class _GuidedViewState extends State<GuidedView> with WidgetsBindingObserver {
   @override
   void didUpdateWidget(GuidedView oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.topic != widget.topic) {
+    if (oldWidget.topic != widget.topic ||
+        oldWidget.practice?.id != widget.practice?.id) {
       _cancel();
       _schedule();
     }
@@ -63,18 +82,20 @@ class _GuidedViewState extends State<GuidedView> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    _active = state == AppLifecycleState.resumed;
-    if (_active) {
+    final active = state == AppLifecycleState.resumed;
+    if (_active == active) return;
+    setState(() {
+      _active = active;
+      _touches.clear();
       _schedule();
-    } else {
-      _dismiss();
-    }
+    });
   }
 
   void _schedule() {
     final topic = widget.topic;
     final store = _store;
-    if (!_active ||
+    if (_practice != null ||
+        !_active ||
         !_current ||
         topic == null ||
         store == null ||
@@ -107,6 +128,10 @@ class _GuidedViewState extends State<GuidedView> with WidgetsBindingObserver {
     }
   }
 
+  void _releasePointer(PointerEvent event) {
+    if (_touches.remove(event.pointer) && _touches.isEmpty) setState(() {});
+  }
+
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
@@ -117,12 +142,33 @@ class _GuidedViewState extends State<GuidedView> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     if (_store == null) return widget.child;
+    final practice = _practice;
     final hint = _visible ? widget.topic : null;
     return Stack(
       fit: StackFit.passthrough,
       children: [
-        Listener(onPointerDown: (_) => _dismiss(), child: widget.child),
-        if (hint case final topic?)
+        Listener(
+          onPointerDown: (event) {
+            _dismiss();
+            if (practice != null &&
+                _touches.add(event.pointer) &&
+                _touches.length == 1) {
+              setState(() {});
+            }
+          },
+          onPointerUp: _releasePointer,
+          onPointerCancel: _releasePointer,
+          child: widget.child,
+        ),
+        if (practice != null)
+          Positioned.fill(
+            child: PracticeSpotlight(
+              step: practice,
+              touching: _touches.isNotEmpty,
+              onSkip: () => _store!.complete(practice.flow),
+            ),
+          )
+        else if (hint case final topic?)
           Positioned(
             top: widget.top,
             left: 10,
