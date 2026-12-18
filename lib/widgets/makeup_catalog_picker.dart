@@ -9,14 +9,13 @@ import 'makeup_style_illustration.dart';
 import 'reveal_selection.dart';
 
 enum _Section {
+  applied('已用', []),
   looks('妆造', []),
   lashes('美睫', [MakeupPart.lashes]),
   eyes('眼妆', [MakeupPart.shadow, MakeupPart.liner, MakeupPart.brows]),
   lips('唇妆', [MakeupPart.lipstick]),
-  applied('已用', []),
   skin('底妆', [MakeupPart.foundation, MakeupPart.concealer, MakeupPart.powder]),
-  cheeks('面部', [MakeupPart.blush, MakeupPart.contour, MakeupPart.highlight]),
-  shape('眼形', [MakeupPart.eyeCorner, MakeupPart.doubleLid]);
+  cheeks('面部', [MakeupPart.blush, MakeupPart.contour, MakeupPart.highlight]);
 
   const _Section(this.label, this.parts);
   final String label;
@@ -24,7 +23,7 @@ enum _Section {
 }
 
 /// Live and still previews share the same shelf, layer defaults and intensity
-/// controls. The photo editor alone supplies point editing and eye warping.
+/// controls. The photo editor alone supplies point editing.
 class MakeupControls extends StatefulWidget {
   const MakeupControls({
     super.key,
@@ -233,11 +232,7 @@ class _MakeupControlsState extends State<MakeupControls> {
           _eye == null) {
         _eye = widget.design.lash(false).amount <= 0;
       }
-      if (section.parts.isNotEmpty) {
-        _part = section == _Section.shape && widget.photo == null
-            ? MakeupPart.doubleLid
-            : section.parts.first;
-      }
+      if (section.parts.isNotEmpty) _part = section.parts.first;
     });
     widget.onPartChanged?.call(section.parts.isEmpty ? null : _part);
   }
@@ -246,9 +241,6 @@ class _MakeupControlsState extends State<MakeupControls> {
     _eye = null;
     final layers = recipe?.design ?? const MakeupDesign();
     widget.onChanged(widget.design.replaceLayers(layers), recipe);
-    if (widget.photo == null && layers.layer(MakeupPart.eyeCorner).amount > 0) {
-      _message('开眼角会在拍照后显示。');
-    }
   }
 
   // Editing one shared attribute must never copy a different tilt, length
@@ -271,7 +263,9 @@ class _MakeupControlsState extends State<MakeupControls> {
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) {
-      final header = _tabs();
+      // Keep the first five categories through lipstick within reach on
+      // narrow phones. Retain 44px tap targets and scroll for larger fonts.
+      final header = _tabs(compact: constraints.maxWidth < 365);
       final items = Padding(
         key: ValueKey((_section, _part)),
         padding: const EdgeInsets.symmetric(vertical: 2),
@@ -305,7 +299,7 @@ class _MakeupControlsState extends State<MakeupControls> {
     },
   );
 
-  Widget _tabs() => Row(
+  Widget _tabs({required bool compact}) => Row(
     children: [
       Expanded(
         child: _catalogStrip(
@@ -316,20 +310,22 @@ class _MakeupControlsState extends State<MakeupControls> {
                 _section == section,
                 _enabled ? () => _showSection(section) : null,
                 primary: true,
+                compact: compact,
               ),
           ],
           key: ValueKey(_shelfRevision),
           gap: 0,
+          inset: compact ? 2 : 10,
         ),
       ),
       if (widget.onRestore != null) ...[
-        const SizedBox(height: 18, child: VerticalDivider(width: 6)),
+        SizedBox(height: 18, child: VerticalDivider(width: compact ? 4 : 6)),
         Tooltip(
           message: '还原当前妆效，可撤销',
           child: TextButton(
             key: const ValueKey('makeup-restore'),
             style: TextButton.styleFrom(
-              minimumSize: const Size(48, 44),
+              minimumSize: Size(compact ? 44 : 48, 44),
               tapTargetSize: MaterialTapTargetSize.shrinkWrap,
               padding: const EdgeInsets.symmetric(horizontal: 6),
             ),
@@ -346,13 +342,13 @@ class _MakeupControlsState extends State<MakeupControls> {
         ),
       ],
       Padding(
-        padding: const EdgeInsets.only(right: 6),
+        padding: EdgeInsets.only(right: compact ? 2 : 6),
         child: TextButton(
           key: const ValueKey('save-makeup-recipe'),
           style: TextButton.styleFrom(
             minimumSize: const Size(44, 44),
             tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            padding: const EdgeInsets.symmetric(horizontal: 6),
+            padding: EdgeInsets.symmetric(horizontal: compact ? 4 : 6),
           ),
           onPressed: _enabled && widget.design.hasPigment ? _save : null,
           child: const Text('存妆容', style: TextStyle(fontSize: 13)),
@@ -648,11 +644,7 @@ class _MakeupControlsState extends State<MakeupControls> {
     final design = widget.design;
     final items = <(MakeupPart, bool?)>[
       for (final p in MakeupPart.values)
-        if (p == MakeupPart.lashes) ...[
-          (p, false),
-          (p, true),
-        ] else if (p != MakeupPart.eyeCorner || widget.photo != null)
-          (p, null),
+        if (p == MakeupPart.lashes) ...[(p, false), (p, true)] else (p, null),
     ];
     final cards = <Widget>[];
     for (final key in items) {
@@ -796,9 +788,7 @@ class _MakeupControlsState extends State<MakeupControls> {
   Widget _parts() {
     final effect = _effect;
     final styles = _part.styleNames;
-    final shape = _section == _Section.shape;
-    final showParts =
-        _section.parts.length > 1 && (!shape || widget.photo != null);
+    final showParts = _section.parts.length > 1;
     void chooseStyle(int index) => _changeLayer(
       (effect) => effect.copyWith(
         style: index,
@@ -828,7 +818,6 @@ class _MakeupControlsState extends State<MakeupControls> {
                 ),
             if (showParts && styles.length > 1)
               const SizedBox(height: 16, child: VerticalDivider(width: 12)),
-            if (shape && !showParts) const Text('双眼皮妆'),
             if (styles.length > 1)
               for (final (index, label) in styles.indexed)
                 _choice(
@@ -853,7 +842,7 @@ class _MakeupControlsState extends State<MakeupControls> {
               ),
           ]),
         ],
-        if (!shape && _part != MakeupPart.lashes && _part.palette.length > 1)
+        if (_part != MakeupPart.lashes && _part.palette.length > 1)
           MakeupShadePicker(
             part: _part,
             selectedColor: effect.amount > 0 ? effect.color : null,
@@ -902,8 +891,6 @@ class _MakeupControlsState extends State<MakeupControls> {
         ? '整妆浓淡'
         : lashes
         ? '浓淡'
-        : _section == _Section.shape
-        ? '幅度'
         : '薄厚';
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 12),
@@ -999,27 +986,32 @@ class _MakeupControlsState extends State<MakeupControls> {
   }
 }
 
-Widget _catalogStrip(List<Widget> children, {Key? key, double gap = 6}) =>
-    SingleChildScrollView(
-      key: key,
-      scrollDirection: Axis.horizontal,
-      padding: const EdgeInsets.symmetric(horizontal: 10),
-      child: Row(
-        children: [
-          for (final child in children)
-            Padding(
-              padding: EdgeInsets.only(right: gap),
-              child: child,
-            ),
-        ],
-      ),
-    );
+Widget _catalogStrip(
+  List<Widget> children, {
+  Key? key,
+  double gap = 6,
+  double inset = 10,
+}) => SingleChildScrollView(
+  key: key,
+  scrollDirection: Axis.horizontal,
+  padding: EdgeInsets.symmetric(horizontal: inset),
+  child: Row(
+    children: [
+      for (final child in children)
+        Padding(
+          padding: EdgeInsets.only(right: gap),
+          child: child,
+        ),
+    ],
+  ),
+);
 
 Widget _choice(
   String label,
   bool selected,
   VoidCallback? onTap, {
   bool primary = false,
+  bool compact = false,
 }) {
   const accent = Color(0xff803e50);
   return RevealSelection(
@@ -1038,7 +1030,10 @@ Widget _choice(
           ),
           alignment: Alignment.center,
           child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+            padding: EdgeInsets.symmetric(
+              horizontal: compact ? 6 : 9,
+              vertical: 5,
+            ),
             decoration: primary
                 ? BoxDecoration(
                     border: Border(

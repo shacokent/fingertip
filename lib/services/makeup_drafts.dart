@@ -111,17 +111,12 @@ class MakeupSession {
       final look = MakeupLook.values
           .where((l) => l.name == data['look'])
           .firstOrNull;
+      if (look != null) return (design, MakeupRecipe.builtIn(look));
       final base = data['base'];
-      return (
-        design,
-        look != null
-            ? MakeupRecipe.builtIn(look)
-            : base is Map
-            ? MakeupRecipe.mix(MakeupRecipe.readDraftLayers(base))
-            : design.hasPigment
-            ? MakeupRecipe.mix(design)
-            : null,
-      );
+      // Keep the strength reference even at 0%, unless its only pigments
+      // were retired. In that case the source photo is still editable.
+      final mix = base is Map ? MakeupRecipe.readDraftLayers(base) : design;
+      return (design, mix.hasPigment ? MakeupRecipe.mix(mix) : null);
     }
     throw const FormatException('草稿格式不完整');
   }

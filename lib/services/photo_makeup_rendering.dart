@@ -71,11 +71,6 @@ class _Eye {
     final forwardUpper = _below(_center(forward)) < _below(_center(backward));
     return forwardUpper ? (forward, backward) : (backward, forward);
   }
-
-  Offset corner(bool outer) {
-    final upper = arc();
-    return onRight == outer ? upper.last : upper.first;
-  }
 }
 
 List<_Eye> _eyes(MakeupFaceGeometry photo) {
@@ -107,7 +102,6 @@ List<Offset> _controls(
   List<_Eye>? resolvedEyes,
 ]) {
   final eyes = resolvedEyes ?? _eyes(photo);
-  final style = design.layer(part).style;
   final right = eyes.isEmpty ? const Offset(1, 0) : eyes.first.axis;
   final down = Offset(-right.dy, right.dx);
   Offset faceOffset(double eyeWidth, double along, double below) {
@@ -124,7 +118,6 @@ List<Offset> _controls(
       ...photo.region('outerLips'),
       photo.region('outerLips').first,
     ], 13).take(12).toList(),
-    MakeupPart.eyeCorner => [for (final eye in eyes) eye.corner(style == 1)],
     MakeupPart.brows => [
       for (final eye in eyes)
         if (eye.brow.length >= 4)
@@ -139,19 +132,17 @@ List<Offset> _controls(
         else
           ..._sample(eye.arc(), 5, aspect: photo.aspect),
     ],
-    MakeupPart.liner || MakeupPart.shadow || MakeupPart.doubleLid => [
+    MakeupPart.liner => [
+      for (final eye in eyes) ..._sample(eye.arc(), 5, aspect: photo.aspect),
+    ],
+    MakeupPart.shadow => [
       for (final eye in eyes)
-        ..._sample(eye.arc(), 5, aspect: photo.aspect).asMap().entries.map((
-          entry,
-        ) {
-          final t = math.sin(math.pi * entry.key / 4);
-          final offset = switch (part) {
-            MakeupPart.shadow => .12,
-            MakeupPart.doubleLid => style == 1 ? .28 : .19,
-            _ => 0.0,
-          };
-          return entry.value + faceOffset(eye.width, 0, -offset * t);
-        }),
+        for (final (i, point) in _sample(
+          eye.arc(),
+          5,
+          aspect: photo.aspect,
+        ).indexed)
+          point + faceOffset(eye.width, 0, -.12 * math.sin(math.pi * i / 4)),
     ],
     MakeupPart.concealer ||
     MakeupPart.blush ||
@@ -252,65 +243,6 @@ void _softOval(
   canvas.drawCircle(Offset.zero, 1, paint);
   paint.shader?.dispose();
   canvas.restore();
-}
-
-void _warpEye(
-  Canvas canvas,
-  Rect rect,
-  MakeupPhoto photo,
-  _Eye eye,
-  Offset anchor,
-  MakeupLayer effect,
-) {
-  final image = photo.image;
-  final center = Offset(anchor.dx * image.width, anchor.dy * image.height);
-  final width = eye.width * image.width;
-  final radius = width * .47;
-  if (radius < 3) return;
-  final direction = (eye.onRight == (effect.style == 1) ? 1 : -1).toDouble();
-  final source = <Offset>[], target = <Offset>[];
-  final indices = <int>[];
-  const grid = 12;
-  for (var y = 0; y <= grid; y++) {
-    for (var x = 0; x <= grid; x++) {
-      final local = Offset(
-        (x / grid * 2 - 1) * radius,
-        (y / grid * 2 - 1) * radius,
-      );
-      final src = center + local;
-      final envelope = (1 - local.distance / radius).clamp(0.0, 1.0);
-      source.add(src);
-      target.add(
-        src +
-            eye.axis *
-                (direction * width * .10 * effect.amount * envelope * envelope),
-      );
-      if (x < grid && y < grid) {
-        final a = y * (grid + 1) + x, b = a + grid + 1;
-        indices.addAll([a, a + 1, b, b, a + 1, b + 1]);
-      }
-    }
-  }
-  final vertices = ui.Vertices(
-    ui.VertexMode.triangles,
-    target,
-    textureCoordinates: source,
-    indices: indices,
-  );
-  final shader = ui.ImageShader(
-    image,
-    TileMode.clamp,
-    TileMode.clamp,
-    Matrix4.identity().storage,
-    filterQuality: FilterQuality.low,
-  );
-  canvas.save();
-  canvas.translate(rect.left, rect.top);
-  canvas.scale(rect.width / image.width, rect.height / image.height);
-  canvas.drawVertices(vertices, BlendMode.src, Paint()..shader = shader);
-  canvas.restore();
-  vertices.dispose();
-  shader.dispose();
 }
 
 // Six-point Vision contours can cut across the edge of a curved lid. Inspect
@@ -678,14 +610,6 @@ void paintMakeup(
     photoRect,
     Paint()..filterQuality = FilterQuality.medium,
   );
-  final corner = design.layer(MakeupPart.eyeCorner);
-  if (corner.amount > 0) {
-    final eyes = _eyes(photo);
-    final anchors = makeupPoints(photo, design, MakeupPart.eyeCorner);
-    for (var i = 0; i < eyes.length; i++) {
-      _warpEye(canvas, photoRect, photo, eyes[i], anchors[i], corner);
-    }
-  }
   _paintCosmetics(canvas, photoRect, photo, design);
   canvas.restore();
 }
@@ -866,12 +790,7 @@ void _paintCosmetics(
     }
   }
 
-  for (final part in [
-    MakeupPart.shadow,
-    MakeupPart.doubleLid,
-    MakeupPart.liner,
-    MakeupPart.lashes,
-  ]) {
+  for (final part in [MakeupPart.shadow, MakeupPart.liner, MakeupPart.lashes]) {
     final first = pigment(part);
     final second = part == MakeupPart.lashes && design.hasSplitLashes
         ? pigment(part, right: true)
@@ -957,66 +876,42 @@ void _paintCosmetics(
         }
         canvas.restore();
       } else {
-        final isFold = part == MakeupPart.doubleLid;
         final stroke = Paint()
           ..style = PaintingStyle.stroke
           ..strokeCap = StrokeCap.round
-          ..strokeWidth = math.max(
-            .48,
-            width * (isFold ? .015 : .018 + layer.amount * .024),
-          )
-          ..color = layer.color.withValues(
-            alpha: layer.amount * (isFold ? .58 : .89),
-          );
-        if (isFold) {
-          stroke.maskFilter = MaskFilter.blur(
-            BlurStyle.normal,
-            math.max(.3, width * .013),
-          );
-          final fold = _curve(arc);
-          final shader = LinearGradient(
-            colors: [
-              stroke.color.withValues(alpha: 0),
-              stroke.color,
-              stroke.color.withValues(alpha: 0),
-            ],
-            stops: const [0, .50, 1],
-          ).createShader(fold.getBounds().inflate(.5));
-          canvas.drawPath(fold, stroke..shader = shader);
-          shader.dispose();
-        } else {
-          final path = _curve(arc);
-          final outer = eye.onRight ? arc.last : arc.first;
-          final inner = eye.onRight ? arc.first : arc.last;
-          final ink = ui.Gradient.linear(
-            inner,
-            outer,
-            [
-              stroke.color.withValues(alpha: 0),
-              stroke.color.withValues(alpha: stroke.color.a * .56),
-              stroke.color,
-              stroke.color.withValues(alpha: stroke.color.a * .84),
-            ],
-            const [0, .25, .68, 1],
-          );
-          canvas.drawPath(path, stroke..shader = ink);
-          ink.dispose();
-          if (layer.style != 0) {
-            final tip =
-                outer +
-                Offset(math.cos(eyeRoll), math.sin(eyeRoll)) *
-                    (width * (eye.onRight ? 1 : -1) * .24 * layer.amount) -
-                faceDown *
-                    (width * (layer.style == 1 ? .13 : .05) * layer.amount);
-            final start = outer - faceDown * (stroke.strokeWidth * .47);
-            final end = outer + faceDown * (stroke.strokeWidth * .53);
-            final wing = Path()
-              ..moveTo(start.dx, start.dy)
-              ..lineTo(tip.dx, tip.dy)
-              ..lineTo(end.dx, end.dy)
-              ..close();
-            canvas.drawPath(wing, Paint()..color = stroke.color);
-          }
+          ..strokeWidth = math.max(.48, width * (.018 + layer.amount * .024))
+          ..color = layer.color.withValues(alpha: layer.amount * .89);
+        final path = _curve(arc);
+        final outer = eye.onRight ? arc.last : arc.first;
+        final inner = eye.onRight ? arc.first : arc.last;
+        final ink = ui.Gradient.linear(
+          inner,
+          outer,
+          [
+            stroke.color.withValues(alpha: 0),
+            stroke.color.withValues(alpha: stroke.color.a * .56),
+            stroke.color,
+            stroke.color.withValues(alpha: stroke.color.a * .84),
+          ],
+          const [0, .25, .68, 1],
+        );
+        canvas.drawPath(path, stroke..shader = ink);
+        ink.dispose();
+        if (layer.style != 0) {
+          final tip =
+              outer +
+              Offset(math.cos(eyeRoll), math.sin(eyeRoll)) *
+                  (width * (eye.onRight ? 1 : -1) * .24 * layer.amount) -
+              faceDown *
+                  (width * (layer.style == 1 ? .13 : .05) * layer.amount);
+          final start = outer - faceDown * (stroke.strokeWidth * .47);
+          final end = outer + faceDown * (stroke.strokeWidth * .53);
+          final wing = Path()
+            ..moveTo(start.dx, start.dy)
+            ..lineTo(tip.dx, tip.dy)
+            ..lineTo(end.dx, end.dy)
+            ..close();
+          canvas.drawPath(wing, Paint()..color = stroke.color);
         }
       }
     }

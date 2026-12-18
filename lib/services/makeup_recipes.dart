@@ -151,8 +151,13 @@ class MakeupRecipe {
     return design;
   }
 
-  static MakeupRecipe _decode(Object? raw) {
+  static MakeupRecipe? _decode(Object? raw) {
     if (raw case {'id': int id, 'name': String name, 'layers': Map layers}) {
+      // A look consisting solely of removed effects has no swatch to show.
+      // Such an entry must not prevent opening the rest of the library.
+      if (layers.isNotEmpty && layers.keys.every(retiredMakeupKeys.contains)) {
+        return null;
+      }
       var design = const MakeupDesign();
       final split = layers.containsKey('lashRight');
       for (final part in MakeupPart.values) {
@@ -206,7 +211,7 @@ class MakeupRecipes extends ChangeNotifier {
             ? jsonDecode(await file.readAsString())
             : [];
         if (json is! List) throw const FormatException('无法读取我的妆容。');
-        _items = List.unmodifiable(json.map(MakeupRecipe._decode));
+        _items = List.unmodifiable(json.map(MakeupRecipe._decode).nonNulls);
         notifyListeners();
       }
       return action(file);

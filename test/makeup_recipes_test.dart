@@ -24,6 +24,88 @@ void main() {
 
   tearDown(() async => temporary.delete(recursive: true));
 
+  test('legacy eye-only looks do not block other saved looks', () async {
+    const oldLayers = {
+      'eyeCorner': [0xff71483e, .6, 1],
+      'doubleLid': [0xff8a5b54, .55, 0],
+    };
+    final raw = jsonEncode([
+      {'id': 1, 'name': '旧单项', 'layers': oldLayers},
+      {
+        'id': 2,
+        'name': '旧搭配',
+        'layers': {
+          ...oldLayers,
+          'lipstick': [0xffbb6699, .87, 3],
+          'liner': [0xff311919, .38, 1],
+        },
+      },
+    ]);
+    await file.writeAsString(raw);
+    final library = MakeupRecipes(file: file);
+    await library.load();
+    expect(await file.readAsString(), raw);
+    final saved = library.entries.single;
+    expect(saved.id, 2);
+    expect(saved.design.layer(MakeupPart.lipstick).style, 3);
+    expect(saved.design.layer(MakeupPart.liner).amount, .38);
+    await library.save('新搭配', MakeupLook.fresh.design);
+    final updated = await file.readAsString();
+    expect(updated, isNot(contains('doubleLid')));
+    expect(updated, isNot(contains('eyeCorner')));
+    final reopened = MakeupRecipes(file: file);
+    await reopened.load();
+    expect(reopened.entries.map((item) => item.label), ['新搭配', '旧搭配']);
+  });
+
+  for (final still in [false, true]) {
+    testWidgets(
+      'applied is first, looks are initially active (photo: $still)',
+      (tester) async {
+        MakeupPhoto? photo;
+        if (still) {
+          final recorder = ui.PictureRecorder();
+          Canvas(recorder);
+          final picture = recorder.endRecording();
+          photo = MakeupPhoto(picture.toImageSync(80, 80), const {});
+          picture.dispose();
+          addTearDown(photo.dispose);
+        }
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                height: 232,
+                child: MakeupControls(
+                  enabled: true,
+                  photo: photo,
+                  design: const MakeupDesign(),
+                  recipe: null,
+                  onChanged: (_, _) {},
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        const tabs = ['已用', '妆造', '美睫', '眼妆', '唇妆', '底妆', '面部'];
+        final dx = tabs.map((t) => tester.getCenter(find.text(t)).dx).toList();
+        expect(dx, orderedEquals(dx.toList()..sort()));
+        expect(find.text('眼形'), findsNothing);
+        expect(find.text('清透日常'), findsOneWidget);
+        await tester.tap(find.text('已用'));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('还没有上妆'), findsOneWidget);
+        await tester.tap(find.text('眼妆'));
+        await tester.pumpAndSettle();
+        for (final label in ['眼影', '眼线', '眉妆']) {
+          expect(find.text(label), findsOneWidget);
+        }
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
+
   test('detail focus centres offset lips with letterboxing and rotation', () {
     final face = MakeupFaceGeometry(const {
       'outline': [Offset(.12, .3), Offset(.32, .47), Offset(.52, .3)],

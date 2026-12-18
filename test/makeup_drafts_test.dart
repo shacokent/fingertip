@@ -59,6 +59,44 @@ void main() {
   });
 
   test(
+    'legacy eye edits are ignored without losing either plan or other points',
+    () {
+      final json = jsonDecode(jsonEncode(session.toJson())) as Map;
+      final first = json['a'] as Map;
+      final second = json['b'] as Map;
+      second['base'] = MakeupRecipe.draftLayers(const MakeupDesign());
+      for (final take in [first, second]) {
+        for (final key in ['layers', 'base']) {
+          take[key]['eyeCorner'] = [0xff71483e, .54, 0];
+          take[key]['doubleLid'] = [0xff8a5b54, .34, 1];
+        }
+        take['edits']['eyeCorner'] = [
+          [0, .008, .006],
+        ];
+        take['edits']['doubleLid'] = [
+          [2, -.012, .003],
+        ];
+      }
+      final restored = MakeupSession.fromJson(json);
+      expect(restored.useSecond, isTrue);
+      expect(restored.first.$1.manualEdits, a.manualEdits);
+      expect(restored.first.$1.lash(false), a.lash(false));
+      expect(restored.first.$1.lash(true), a.lash(true));
+      expect(
+        restored.first.$1.layer(MakeupPart.lipstick),
+        a.layer(MakeupPart.lipstick),
+      );
+      expect(restored.second!.$1.hasPigment, isFalse);
+      expect(restored.second!.$2, isNull);
+      final clean = jsonEncode(restored.toJson());
+      expect(clean, isNot(contains('eyeCorner')));
+      expect(clean, isNot(contains('doubleLid')));
+      first['edits']['unexpected'] = [];
+      expect(() => MakeupSession.fromJson(json), throwsFormatException);
+    },
+  );
+
+  test(
     'two plans, both eyelids, zero strength and individual corrections survive a new store',
     () async {
       await store.load();

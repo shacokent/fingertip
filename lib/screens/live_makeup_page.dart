@@ -83,12 +83,6 @@ class _LiveMakeupPageState extends State<LiveMakeupPage>
   bool get _supported =>
       widget.previewBuilder != null || Platform.isAndroid || Platform.isIOS;
   bool get _cameraAction => _ready && !_busy && !_closing && !_flipping;
-  bool get _hasMakeup =>
-      _design.lash(true).amount > 0 ||
-      MakeupPart.values.any(
-        (part) =>
-            part != MakeupPart.eyeCorner && _design.layer(part).amount > 0,
-      );
 
   @override
   void initState() {
@@ -670,7 +664,7 @@ class _LiveMakeupPageState extends State<LiveMakeupPage>
                           ? _notice
                           : _compare
                           ? '原肤对比'
-                          : _hasMakeup
+                          : _design.hasPigment
                           ? '实时妆效'
                           : '原肤 · 选择妆造开始',
                     ),
@@ -790,7 +784,7 @@ class _LiveMakeupPageState extends State<LiveMakeupPage>
             style: OutlinedButton.styleFrom(
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 14),
             ),
-            onPressed: !_hasMakeup || _busy || _closing
+            onPressed: !_design.hasPigment || _busy || _closing
                 ? null
                 : () => setState(() => _compare = !_compare),
             icon: const Icon(Icons.compare_outlined),

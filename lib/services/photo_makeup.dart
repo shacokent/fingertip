@@ -13,6 +13,10 @@ import 'photo_face_recovery.dart';
 
 part 'photo_makeup_rendering.dart';
 
+// Version 0.25.0 and earlier used these keys in both saved looks and drafts.
+// Ignore only the retired fields, keeping validation of other edits intact.
+const retiredMakeupKeys = {'eyeCorner', 'doubleLid'};
+
 enum MakeupPart {
   foundation('粉底', [
     ('自然米', 0xffd3a68b),
@@ -151,12 +155,6 @@ enum MakeupPart {
       '交叉空气',
       '朵感仙子',
     ],
-  ),
-  eyeCorner('开眼角', [('自然棕', 0xff71483e)], ['内眼角', '外眼角']),
-  doubleLid(
-    '双眼皮',
-    [('柔棕', 0xff8a5b54), ('暖浅棕', 0xff9f7060), ('深棕', 0xff785449)],
-    ['自然折线', '稍宽'],
   ),
   lipstick(
     '口红',
@@ -419,7 +417,7 @@ class MakeupDesign {
     }
     final origin = controls[index];
     final delta = normalized - origin;
-    final limit = photo.faceWidth * (part == MakeupPart.eyeCorner ? .045 : .11);
+    final limit = photo.faceWidth * .11;
     var bounded =
         origin +
         (delta.distance > limit ? delta / delta.distance * limit : delta);
@@ -466,6 +464,7 @@ class MakeupDesign {
     const invalid = FormatException('无法读取微调信息');
     final points = <MakeupPart, Map<int, Offset>>{};
     for (final entry in edits.entries) {
+      if (retiredMakeupKeys.contains(entry.key)) continue;
       final part = MakeupPart.values
           .where((p) => p.name == entry.key)
           .firstOrNull;

@@ -16,9 +16,7 @@ enum MakeupFocus {
     MakeupPart.brows ||
     MakeupPart.shadow ||
     MakeupPart.liner ||
-    MakeupPart.lashes ||
-    MakeupPart.eyeCorner ||
-    MakeupPart.doubleLid => eyes,
+    MakeupPart.lashes => eyes,
     MakeupPart.lipstick => lips,
     _ => face,
   };
