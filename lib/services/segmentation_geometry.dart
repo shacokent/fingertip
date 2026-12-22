@@ -248,6 +248,7 @@ List<NailRegion> extractNails(
   for (var hi = 0; hi < validHands.length; hi++) {
     final hand = validHands[hi];
     for (var f = 0; f < 5; f++) {
+      if (!hand.reliableFinger(tips[f], joints[f])) continue;
       final tip = hand.points[tips[f]], joint = hand.points[joints[f]];
       final direction = Offset(
         (joint.dx - tip.dx) * imageWidth,

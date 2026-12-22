@@ -6,7 +6,11 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import '../models/nail_models.dart';
+import '../models/polish_shape.dart';
+import '../models/press_on.dart';
+import 'press_on_art.dart';
 import 'nail_surface.dart';
+import 'salon_art.dart';
 
 /// Direction toward the lamp in photograph coordinates (x right, y down).
 /// This is a two-dimensional lighting preview, not recovered scene lighting.
@@ -27,6 +31,7 @@ void configureNailShader(
   double lightDirection = defaultNailLightDirection,
   ui.Image? design,
   ui.Image? warp,
+  PolishProfile? profile,
 }) {
   final values = <double>[
     size.width,
@@ -52,6 +57,14 @@ void configureNailShader(
     warp == null ? 0 : 1,
     lightDirection - angle,
     coatAmount,
+    profile?.bed.center.dx ?? 0,
+    profile?.bed.width ?? 0,
+    profile?.bed.top ?? 0,
+    profile?.bed.bottom ?? 0,
+    profile?.growth ?? 0,
+    PolishProfile.shoulder,
+    profile?.shape.power ?? 0,
+    profile?.shape.taper ?? 0,
   ];
   for (var i = 0; i < values.length; i++) {
     shader.setFloat(i, values[i]);
@@ -145,16 +158,99 @@ class NailRenderer extends ChangeNotifier {
   NailRenderer(this.photo, this.program);
   final ui.Image photo;
   final ui.FragmentProgram program;
+  final Map<int, Rect> _bounds = {};
+  final Map<int, Rect> _shapeBeds = {};
+
+  PolishProfile? profileFor(
+    NailRegion nail,
+    PolishShape? shape, {
+    double? length,
+  }) => PolishProfile.fit(
+    nail,
+    nail.polishBed ?? _shapeBeds[nail.id],
+    shape,
+    length: length,
+  );
+
+  bool hitsShape(
+    NailRegion nail,
+    PolishShape? shape,
+    Offset point, {
+    double? length,
+  }) => profileFor(nail, shape, length: length)?.hits(nail, point) ?? false;
+
+  // Refit preserves centre and angle, but can grow the padded rectangle.
+  // Rebase the existing profile into it so a new mask cannot move the tip.
+  NailRegion preservePolishTip(NailRegion before, NailRegion after) {
+    final bed = before.polishBed ?? _shapeBeds[before.id];
+    if (bed == null || identical(before, after)) return after;
+    double x(double u) => .5 + (u - .5) * before.width / after.width;
+    double y(double v) => .5 + (v - .5) * before.height / after.height;
+    return after.copyWith(
+      polishBed: Rect.fromLTRB(
+        x(bed.left),
+        y(bed.top),
+        x(bed.right),
+        y(bed.bottom),
+      ),
+    );
+  }
+
+  final _tipTextures = <(PressOnKit, int, TipHand, double, double), ui.Image>{};
+
+  NailRegion placedTip(NailRegion nail, PressOnStyle style) =>
+      style.place(nail, _bounds[nail.id] ?? const Rect.fromLTWH(0, 0, 1, 1));
+
+  bool hitsTip(NailRegion nail, PressOnStyle style, Offset point) {
+    final tip = placedTip(nail, style);
+    final local = tip.toLocal(point);
+    return placedTipOutline(
+      style.kit,
+      slot: style.slot,
+      hand: style.hand,
+    ).contains(
+      Offset(
+        (local.dx / tip.width + .5) * 100,
+        (local.dy / tip.height + .5) * 150,
+      ),
+    );
+  }
+
+  ui.Image _tipTexture(PressOnStyle style, double gloss, double lamp) {
+    final litTexture = style.kit.design != null || style.kit.isScanned;
+    final key = (
+      style.kit,
+      style.slot,
+      style.hand,
+      litTexture ? gloss : 0.0,
+      litTexture ? lamp : 0.0,
+    );
+    var picture = _tipTextures.remove(key);
+    if (picture == null) {
+      picture = renderTipTexture(
+        style.kit,
+        style.slot,
+        hand: style.hand,
+        gloss: gloss,
+        lamp: lamp,
+      );
+      if (_tipTextures.length >= 20) {
+        _tipTextures.remove(_tipTextures.keys.first)?.dispose();
+      }
+    }
+    return _tipTextures[key] = picture;
+  }
+
   final Map<int, ui.Image> masks = {};
   final Map<int, ui.Image> warps = {};
   final Map<int, ui.FragmentShader> _shaders = {};
   final Map<int, (int, int, int)> _maskKeys = {};
   final Map<int, int> _maskVersions = {};
   final Map<int, Future<void>> _maskLoading = {};
-  final LinkedHashMap<String, ui.Image> _designs = LinkedHashMap();
+  final LinkedHashMap<Object, ui.Image> _designs = LinkedHashMap();
   final Map<String, Future<void>> _designLoading = {};
   final Set<String> _failedDesigns = {};
-  Set<String> _activeDesigns = {};
+  Set<Object> _activeDesigns = {};
   bool _disposed = false;
 
   Future<void> addMask(NailRegion region) {
@@ -207,7 +303,8 @@ class NailRenderer extends ChangeNotifier {
       );
       codec = await descriptor.instantiateCodec();
       maskImage = (await codec.getNextFrame()).image;
-      warpImage = await _createWarp(region);
+      final (warp, bounds, bed) = await _createWarp(region);
+      warpImage = warp;
       if (_disposed || _maskVersions[region.id] != version) {
         return;
       } else {
@@ -215,6 +312,8 @@ class NailRenderer extends ChangeNotifier {
         masks.remove(region.id)?.dispose();
         warps.remove(region.id)?.dispose();
         masks[region.id] = maskImage;
+        _bounds[region.id] = bounds;
+        _shapeBeds[region.id] = bed;
         warps[region.id] = warpImage;
         maskImage = null;
         warpImage = null;
@@ -229,7 +328,7 @@ class NailRenderer extends ChangeNotifier {
     }
   }
 
-  Future<ui.Image> _createWarp(NailRegion region) async {
+  Future<(ui.Image, Rect, Rect)> _createWarp(NailRegion region) async {
     final width = region.maskWidth, height = region.maskHeight;
     final left = List<double>.filled(height, double.nan);
     final right = List<double>.filled(height, double.nan);
@@ -249,6 +348,14 @@ class NailRenderer extends ChangeNotifier {
         bottom = y;
       }
     }
+    final bounds = top > bottom
+        ? const Rect.fromLTWH(0, 0, 1, 1)
+        : Rect.fromLTRB(
+            (left.where((x) => x.isFinite).reduce(math.min) + .5) / width,
+            top / height,
+            (right.where((x) => x.isFinite).reduce(math.max) + .5) / width,
+            (bottom + 1) / height,
+          );
     final smoothedLeft = List<double>.filled(height, 0);
     final smoothedRight = List<double>.filled(height, width.toDouble());
     if (bottom >= top) {
@@ -319,13 +426,29 @@ class NailRenderer extends ChangeNotifier {
         pixelFormat: ui.PixelFormat.rgba8888,
       );
       codec = await descriptor.instantiateCodec();
-      return (await codec.getNextFrame()).image;
+      // Measure just below the free edge, not across the crop's padding
+      // or at the widest point of the cuticle.
+      final row = (top + (bottom - top) * PolishProfile.shoulder).round();
+      final bed = bottom <= top
+          ? Rect.zero
+          : Rect.fromLTRB(
+              (smoothedLeft[row] + .5) / width,
+              bounds.top,
+              (smoothedRight[row] + .5) / width,
+              bounds.bottom,
+            );
+      return ((await codec.getNextFrame()).image, bounds, bed);
     } finally {
       codec?.dispose();
       descriptor?.dispose();
       buffer?.dispose();
     }
   }
+
+  // A file path identifies one saved DIY revision. Each built-in painting is
+  // an immutable catalog entry with no file on disk.
+  Object? _designKey(NailStyle style) =>
+      style.texturePath ?? (style.pattern.artwork == null ? null : style);
 
   Future<void> prepareStyle(NailStyle style) {
     final path = style.texturePath;
@@ -361,10 +484,7 @@ class NailRenderer extends ChangeNotifier {
   Future<void> prepareStyles(Iterable<NailStyle> styles) async {
     // Two fingers can still reference different saved revisions of one DIY id.
     final unique = styles.toSet().toList(growable: false);
-    _activeDesigns = {
-      for (final style in unique)
-        if (style.texturePath != null) style.texturePath!,
-    };
+    _activeDesigns = {for (final style in unique) ?_designKey(style)};
     await Future.wait(unique.map(prepareStyle));
   }
 
@@ -380,14 +500,20 @@ class NailRenderer extends ChangeNotifier {
   }
 
   ui.Image? _designFor(NailStyle style) {
-    final path = style.texturePath;
-    if (path == null) return null;
-    final image = _designs.remove(path);
-    if (image != null) {
-      _designs[path] = image;
+    final key = _designKey(style);
+    if (key == null) return null;
+    final cached = _designs.remove(key);
+    if (cached != null) {
+      _designs[key] = cached;
+      return cached;
+    }
+    if (key is NailStyle) {
+      final image = renderSalonArt(style);
+      _designs[key] = image;
+      _trimDesigns();
       return image;
     }
-    if (!_failedDesigns.contains(path)) {
+    if (!_failedDesigns.contains(key)) {
       unawaited(prepareStyle(style).catchError((Object _) {}));
     }
     return null;
@@ -399,6 +525,8 @@ class NailRenderer extends ChangeNotifier {
     List<NailRegion> nails,
     Map<int, NailStyle> styles,
     double gloss, {
+    Map<int, PolishShape> shapes = const {},
+    Map<int, double> shapeLengths = const {},
     Map<int, double> coatAmounts = const {},
     double lightDirection = defaultNailLightDirection,
     bool original = false,
@@ -408,23 +536,55 @@ class NailRenderer extends ChangeNotifier {
     if (_disposed) return;
     _activeDesigns = {
       for (final nail in nails.where((n) => n.enabled))
-        if (styles[nail.id]?.texturePath != null) styles[nail.id]!.texturePath!,
+        if (styles[nail.id] case final style?) ?_designKey(style),
     };
     final sx = size.width / photo.width, sy = size.height / photo.height;
     canvas.save();
     canvas.scale(sx, sy);
+    if (shapes.isNotEmpty) {
+      // An extended tip near a photo edge must crop exactly as in the export.
+      canvas.clipRect(
+        Rect.fromLTWH(0, 0, photo.width.toDouble(), photo.height.toDouble()),
+      );
+    }
     canvas.drawImage(photo, Offset.zero, Paint());
     if (!original) {
       for (final nail in nails.where((n) => n.enabled)) {
         final mask = masks[nail.id];
         if (mask == null) continue;
         final style = styles[nail.id] ?? NailStyle.all.first;
+        if (style is PressOnStyle) {
+          final tip = placedTip(nail, style);
+          canvas.save();
+          canvas.translate(tip.center.dx, tip.center.dy);
+          canvas.rotate(tip.angle);
+          canvas.translate(-tip.width / 2, -tip.height / 2);
+          paintPressOn(
+            canvas,
+            style.kit,
+            style.slot,
+            Size(tip.width, tip.height),
+            hand: style.hand,
+            artwork: _tipTexture(style, gloss, lightDirection - tip.angle),
+            gloss: gloss,
+            lamp: lightDirection - tip.angle,
+            shadow: true,
+          );
+          canvas.restore();
+          continue;
+        }
         final shader = _shaders.putIfAbsent(
           nail.id,
           () => program.fragmentShader(),
         );
+        final profile = profileFor(
+          nail,
+          shapes[nail.id],
+          length: shapeLengths[nail.id],
+        );
         configureNailShader(
           shader,
+          profile: profile,
           size: Size(nail.width, nail.height),
           center: nail.center,
           angle: nail.angle,
@@ -442,7 +602,12 @@ class NailRenderer extends ChangeNotifier {
         canvas.rotate(nail.angle);
         canvas.translate(-nail.width / 2, -nail.height / 2);
         canvas.drawRect(
-          Rect.fromLTWH(0, 0, nail.width, nail.height),
+          Rect.fromLTRB(
+            0,
+            -(profile?.growth ?? 0) * nail.height,
+            nail.width,
+            nail.height,
+          ),
           Paint()..shader = shader,
         );
         canvas.restore();
@@ -489,6 +654,8 @@ class NailRenderer extends ChangeNotifier {
     List<NailRegion> nails,
     Map<int, NailStyle> styles,
     double gloss, {
+    Map<int, PolishShape> shapes = const {},
+    Map<int, double> shapeLengths = const {},
     Map<int, double> coatAmounts = const {},
     double lightDirection = defaultNailLightDirection,
   }) async {
@@ -502,6 +669,8 @@ class NailRenderer extends ChangeNotifier {
       nails,
       styles,
       gloss,
+      shapes: shapes,
+      shapeLengths: shapeLengths,
       coatAmounts: coatAmounts,
       lightDirection: lightDirection,
     );
@@ -529,6 +698,10 @@ class NailRenderer extends ChangeNotifier {
     for (final image in _designs.values) {
       image.dispose();
     }
+    for (final picture in _tipTextures.values) {
+      picture.dispose();
+    }
+    _tipTextures.clear();
     _designs.clear();
     photo.dispose();
     super.dispose();
@@ -542,6 +715,8 @@ class NailScene extends StatelessWidget {
     required this.nails,
     required this.styles,
     required this.gloss,
+    this.shapes = const {},
+    this.shapeLengths = const {},
     this.coatAmounts = const {},
     this.lightDirection = defaultNailLightDirection,
     this.original = false,
@@ -555,6 +730,8 @@ class NailScene extends StatelessWidget {
   final List<NailRegion> nails;
   final Map<int, NailStyle> styles;
   final double gloss;
+  final Map<int, PolishShape> shapes;
+  final Map<int, double> shapeLengths;
   final Map<int, double> coatAmounts;
   final double lightDirection;
   final bool original, outlines;
@@ -595,6 +772,8 @@ class NailScene extends StatelessWidget {
                 nails: nails,
                 styles: styles,
                 gloss: gloss,
+                shapes: shapes,
+                shapeLengths: shapeLengths,
                 coatAmounts: coatAmounts,
                 lightDirection: lightDirection,
                 original: original,
@@ -615,6 +794,8 @@ class _ScenePainter extends CustomPainter {
     required this.nails,
     required this.styles,
     required this.gloss,
+    required this.shapes,
+    required this.shapeLengths,
     required this.coatAmounts,
     required this.lightDirection,
     required this.original,
@@ -625,6 +806,8 @@ class _ScenePainter extends CustomPainter {
   final List<NailRegion> nails;
   final Map<int, NailStyle> styles;
   final double gloss;
+  final Map<int, PolishShape> shapes;
+  final Map<int, double> shapeLengths;
   final Map<int, double> coatAmounts;
   final double lightDirection;
   final bool original, outlines;
@@ -636,6 +819,8 @@ class _ScenePainter extends CustomPainter {
     nails,
     styles,
     gloss,
+    shapes: shapes,
+    shapeLengths: shapeLengths,
     coatAmounts: coatAmounts,
     lightDirection: lightDirection,
     original: original,

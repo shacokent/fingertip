@@ -1,3 +1,4 @@
+import 'dart:io' show Platform;
 import 'dart:typed_data';
 import 'dart:ui';
 
@@ -39,7 +40,11 @@ class NailSegmentationEngine {
     try {
       final session = await OnnxRuntime().createSessionFromAsset(
         'assets/models/nail_segmentation.onnx',
-        options: OrtSessionOptions(intraOpNumThreads: 2, interOpNumThreads: 1),
+        options: OrtSessionOptions(
+          intraOpNumThreads:
+              Platform.isAndroid && Platform.numberOfProcessors >= 6 ? 4 : 2,
+          interOpNumThreads: 1,
+        ),
       );
       _session = session;
       return session;

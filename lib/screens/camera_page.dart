@@ -7,13 +7,14 @@ import 'package:flutter/services.dart';
 
 import '../models/app_guide.dart';
 import '../widgets/first_use_tip.dart';
-import '../models/nail_models.dart';
+import '../services/live_nail_detection.dart';
+import '../services/live_nail_tracking.dart';
 import '../services/camera_frame.dart';
 import '../services/camera_preview_geometry.dart';
 import '../services/nail_segmentation.dart';
 import '../widgets/live_nail_overlay.dart';
 
-typedef NailCapture = ({String path, bool mirrored});
+typedef NailCapture = ({String path, bool mirrored, LiveNailFrame? preview});
 
 /// Returns the local shot and the preview direction. Cancelling returns null.
 class CameraPage extends StatefulWidget {
@@ -40,6 +41,8 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
   static Object? _orientationOwner;
   final Object _orientationToken = Object();
   bool _initializing = true;
+  bool _wide = false;
+  bool _canWiden = false;
   bool _capturing = false;
   bool _foreground = true;
   bool _closing = false;
@@ -56,16 +59,20 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
   int _focusGeneration = 0;
   _TapFocusRequest? _pendingFocus;
   Future<void>? _focusOperation;
-  List<NailRegion>? _previewNails;
-  Size? _previewImageSize;
+  LiveNailFrame? _preview;
+  LiveNailFrame? _anchor;
+  CameraFrameData? _latest;
+  int _latestAt = -10000;
+  final _surfaceKey = GlobalKey();
+  int _sampledAt = 0;
   bool _frameBusy = false;
   bool _previewUnavailable = false;
   int _frameEpoch = 0;
   int _lastFrameStart = -10000;
   int _frameFailures = 0;
 
-  static const _frameIntervalMs = 400;
-  static const _resultLifetime = Duration(milliseconds: 1800);
+  static const _frameIntervalMs = 225;
+  static const _resultLifetime = Duration(milliseconds: 750);
   static const _meteringTimeout = Duration(seconds: 2);
   static const _cameraControl = MethodChannel('offline_nail/app_info');
 
@@ -156,9 +163,16 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
       final backCameras = cameras.where(
         (camera) => camera.lensDirection == CameraLensDirection.back,
       );
-      final description = backCameras.isNotEmpty
-          ? backCameras.first
-          : cameras.first;
+      final mainLens =
+          backCameras
+              .where((c) => c.lensType == CameraLensType.wide)
+              .firstOrNull ??
+          backCameras.firstOrNull ??
+          cameras.first;
+      final wideLens = backCameras
+          .where((c) => c.lensType == CameraLensType.ultraWide && c != mainLens)
+          .firstOrNull;
+      final description = _wide ? wideLens ?? mainLens : mainLens;
       candidate = CameraController(
         description,
         ResolutionPreset.high,
@@ -187,7 +201,46 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
         await _disposeController(candidate);
         return;
       }
-      setState(() => _initializing = false);
+      // CameraX may expose several rear lenses as a single logical camera.
+      // On iOS use the separately enumerated ultra-wide camera instead.
+      var available = wideLens != null;
+      if (wideLens == null &&
+          description.lensDirection == CameraLensDirection.back) {
+        try {
+          final min = await candidate.getMinZoomLevel().timeout(
+            _meteringTimeout,
+          );
+          available = min.isFinite && min > 0 && min < .95;
+          if (_wide && available && _isCurrent(generation)) {
+            await candidate
+                .setZoomLevel(.75.clamp(min, 1.0))
+                .timeout(_meteringTimeout);
+          }
+        } catch (_) {
+          available = false;
+        }
+      } else if (_wide && wideLens != null) {
+        try {
+          // Keep the fingertips large enough for the local model.
+          final max = await candidate.getMaxZoomLevel().timeout(
+            _meteringTimeout,
+          );
+          if (max >= 1.35 && _isCurrent(generation)) {
+            await candidate.setZoomLevel(1.35).timeout(_meteringTimeout);
+          }
+        } catch (_) {
+          // The physical wider field still works without digital zoom.
+        }
+      }
+      if (!_isCurrent(generation) || !identical(candidate, _controller)) {
+        await _disposeController(candidate);
+        return;
+      }
+      setState(() {
+        _initializing = false;
+        _canWiden = available;
+        _wide = _wide && available;
+      });
       await _startPreviewStream(candidate, generation);
     } on CameraException catch (error) {
       if (!_isCurrent(generation)) {
@@ -216,6 +269,24 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> _toggleWide() async {
+    if (!_canWiden || _capturing || _initializing || !_foreground || _closing) {
+      return;
+    }
+    _wide = !_wide;
+    // The two fields of view must never share a tracking anchor or focus point.
+    await _initializeCamera();
+    if (mounted && _foreground && !_closing && _wide && _error != null) {
+      _wide = false;
+      await _initializeCamera();
+      if (mounted && !_closing) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('全手取景暂不可用，已切回标准镜头')));
+      }
+    }
+  }
+
   Future<void> _warmUpPreview() async {
     try {
       await _previewEngine.warmUp();
@@ -227,8 +298,10 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
   void _resetPreview() {
     _frameEpoch++;
     _staleTimer?.cancel();
-    _previewNails = null;
-    _previewImageSize = null;
+    _preview = null;
+    _anchor = null;
+    _latest = null;
+    _latestAt = -10000;
     _previewUnavailable = false;
     _frameFailures = 0;
     _lastFrameStart = -10000;
@@ -414,28 +487,9 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
     if (!_isCurrent(generation) ||
         !identical(controller, _controller) ||
         _capturing ||
-        _frameBusy ||
-        now - _lastFrameStart < _frameIntervalMs) {
+        now - _latestAt < 75) {
       return;
     }
-    _frameBusy = true;
-    _lastFrameStart = now;
-    final epoch = _frameEpoch;
-    unawaited(_recognizePreview(image, controller, generation, epoch, now));
-  }
-
-  Future<void> _recognizePreview(
-    CameraImage image,
-    CameraController controller,
-    int generation,
-    int epoch,
-    int startedAt,
-  ) async {
-    bool current() =>
-        _isCurrent(generation) &&
-        identical(controller, _controller) &&
-        epoch == _frameEpoch &&
-        !_capturing;
     try {
       final format = switch (image.format.group) {
         ImageFormatGroup.bgra8888 => CameraFrameFormat.bgra8888,
@@ -467,38 +521,89 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
             ),
         ],
       );
-      final prepared = await compute(prepareCameraFrame, frame);
-      if (!current()) return;
-      final nails = await _previewEngine.detect(
-        prepared.tensor,
-        width: prepared.width,
-        height: prepared.height,
+      // Retain only the most recent sample during inference. A slow model
+      // may seed the HUD only if every nail still matches these newer pixels.
+      _latest = frame;
+      _latestAt = now;
+      final anchor = _anchor;
+      if (anchor != null) {
+        final tracked = trackLiveNails(anchor, frame, allowPartial: true);
+        if (tracked == null) {
+          _staleTimer?.cancel();
+          setState(() {
+            _anchor = null;
+            _preview = null;
+          });
+        } else {
+          _showFrame(tracked, now);
+        }
+      }
+      if (_frameBusy || now - _lastFrameStart < _frameIntervalMs) return;
+      _frameBusy = true;
+      _lastFrameStart = now;
+      unawaited(
+        _recognizePreview(frame, controller, generation, _frameEpoch, now),
       );
+    } catch (_) {
+      _recordPreviewFailure();
+    }
+  }
+
+  void _showFrame(LiveNailFrame result, int sampledAt) {
+    final age = _previewClock.elapsedMilliseconds - sampledAt;
+    if (age >= _resultLifetime.inMilliseconds) return;
+    _staleTimer?.cancel();
+    setState(() {
+      _preview = result;
+      _sampledAt = sampledAt;
+      _previewUnavailable = false;
+      _frameFailures = 0;
+    });
+    _staleTimer = Timer(_resultLifetime - Duration(milliseconds: age), () {
+      if (!mounted || _closing) return;
+      setState(() {
+        _preview = null;
+        _anchor = null;
+      });
+    });
+  }
+
+  Future<void> _recognizePreview(
+    CameraFrameData frame,
+    CameraController controller,
+    int generation,
+    int epoch,
+    int startedAt,
+  ) async {
+    bool current() =>
+        _isCurrent(generation) &&
+        identical(controller, _controller) &&
+        epoch == _frameEpoch &&
+        !_capturing;
+    try {
+      final result = await detectLiveNails(frame, _previewEngine);
       if (!current()) return;
-      final age = _previewClock.elapsedMilliseconds - startedAt;
-      if (age >= _resultLifetime.inMilliseconds) {
-        _recordPreviewFailure();
+      final latest = _latest;
+      if (latest == null) return;
+      if (result.nails.isEmpty) {
+        if (_anchor == null) _showFrame(result, startedAt);
         return;
       }
-      _staleTimer?.cancel();
-      setState(() {
-        _previewNails = nails;
-        _previewImageSize = Size(
-          prepared.width.toDouble(),
-          prepared.height.toDouble(),
-        );
-        _previewUnavailable = false;
-        _frameFailures = 0;
-      });
-      // Expire relative to capture time, not completion, so old detections do
-      // not stay painted when inference stalls or the frame stream stops.
-      _staleTimer = Timer(_resultLifetime - Duration(milliseconds: age), () {
-        if (!current()) return;
-        setState(() {
-          _previewNails = null;
-          _previewImageSize = null;
-        });
-      });
+      final confirmed = identical(latest, frame)
+          ? result
+          : trackLiveNails(result, latest, allowPartial: true);
+      if (confirmed == null ||
+          _previewClock.elapsedMilliseconds - _latestAt >=
+              _resultLifetime.inMilliseconds) {
+        return;
+      }
+      // A stronger, still verified group survives an occasional weak pass.
+      if ((_preview?.nails.length ?? 0) > confirmed.nails.length &&
+          _anchor != null) {
+        return;
+      }
+      _anchor = result;
+      _showFrame(confirmed, _latestAt);
     } catch (_) {
       if (current()) _recordPreviewFailure();
     } finally {
@@ -511,8 +616,8 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
     if (_frameFailures < 3) return;
     _staleTimer?.cancel();
     setState(() {
-      _previewNails = null;
-      _previewImageSize = null;
+      _preview = null;
+      _anchor = null;
       _previewUnavailable = true;
     });
   }
@@ -563,6 +668,16 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
     }
     final cameraGeneration = _cameraGeneration;
     final captureGeneration = ++_captureGeneration;
+    // Freeze only what is actually inside the same cover crop as the overlay,
+    // before stopping the stream invalidates callbacks and clears the HUD.
+    final viewport = _surfaceKey.currentContext?.size;
+    final fresh =
+        _previewClock.elapsedMilliseconds - _sampledAt <
+        _resultLifetime.inMilliseconds;
+    final locked = !fresh || viewport == null
+        ? null
+        : _preview?.visibleIn(viewport);
+
     setState(() {
       _capturing = true;
       _resetPreview();
@@ -595,9 +710,11 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
           cameraGeneration == _cameraGeneration &&
           captureGeneration == _captureGeneration &&
           ModalRoute.of(context)?.isCurrent == true) {
-        Navigator.of(
-          context,
-        ).pop<NailCapture>((path: photo.path, mirrored: mirrored));
+        Navigator.of(context).pop<NailCapture>((
+          path: photo.path,
+          mirrored: mirrored,
+          preview: locked?.nails.isNotEmpty == true ? locked : null,
+        ));
       }
     } on CameraException {
       if (mounted && _isCurrent(cameraGeneration)) {
@@ -684,6 +801,10 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
         controller.value.isInitialized;
 
     final tip = ready && !_capturing ? GuideTopic.nailCamera : null;
+    final previewSize = controller?.value.previewSize;
+    final aspect = previewSize == null || previewSize.isEmpty
+        ? .75
+        : previewSize.height / previewSize.width;
     final tipTop = MediaQuery.paddingOf(context).top + 104;
     return PopScope<NailCapture>(
       onPopInvokedWithResult: (didPop, result) {
@@ -721,51 +842,84 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
                         ),
                       ),
                     ),
+                    if (_canWiden)
+                      TextButton.icon(
+                        key: const ValueKey('nail-camera-wide'),
+                        onPressed: ready && !_capturing ? _toggleWide : null,
+                        icon: Icon(
+                          _wide
+                              ? Icons.center_focus_strong_rounded
+                              : Icons.zoom_out_map_rounded,
+                          size: 18,
+                        ),
+                        label: Text(_wide ? '标准取景' : '全手取景'),
+                        style: TextButton.styleFrom(
+                          foregroundColor: _wine,
+                          backgroundColor: const Color(0xfff3e5e6),
+                        ),
+                      ),
                   ],
                 ),
               ),
-              const Padding(
-                padding: EdgeInsets.fromLTRB(24, 4, 24, 15),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(24, 4, 24, 15),
                 child: Align(
                   alignment: Alignment.centerLeft,
                   child: Text(
-                    '自然拍摄，预览会标记识别到的甲面',
-                    style: TextStyle(color: Color(0xFF806B71), fontSize: 13),
+                    _wide
+                        ? '全手取景中，点甲面对焦后拍照'
+                        : _canWiden
+                        ? '拇指靠边时，点右上角「全手取景」'
+                        : '让指尖完整入镜，点甲面对焦后拍照',
+                    style: const TextStyle(
+                      color: Color(0xFF806B71),
+                      fontSize: 13,
+                    ),
                   ),
                 ),
               ),
               Expanded(
                 child: Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 20),
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(28),
-                    child: LayoutBuilder(
-                      builder: (context, constraints) => GestureDetector(
-                        key: const ValueKey('camera-focus-surface'),
-                        behavior: HitTestBehavior.opaque,
-                        onTapDown: ready && !_capturing
-                            ? (details) => _focusAt(
-                                details.localPosition,
-                                constraints.biggest,
-                                controller,
-                              )
-                            : null,
-                        child: Stack(
-                          fit: StackFit.expand,
-                          children: [
-                            const ColoredBox(color: Color(0xFF332E31)),
-                            if (ready) _buildPreview(controller),
-                            if (ready || _capturing)
-                              LiveNailOverlay(
-                                nails: _capturing ? null : _previewNails,
-                                imageSize: _previewImageSize,
-                                unavailable: _previewUnavailable,
-                                capturing: _capturing,
-                              ),
-                            if (ready && !_capturing && _focusLocation != null)
-                              ..._buildFocusIndicator(constraints.biggest),
-                            if (!ready && !_capturing) _buildUnavailable(),
-                          ],
+                  // Preserve the full preview width on tall phones. Cropping
+                  // the sides here can hide a perfectly visible thumb.
+                  child: Center(
+                    child: AspectRatio(
+                      aspectRatio: aspect,
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(28),
+                        child: LayoutBuilder(
+                          builder: (context, constraints) => GestureDetector(
+                            key: const ValueKey('camera-focus-surface'),
+                            behavior: HitTestBehavior.opaque,
+                            onTapDown: ready && !_capturing
+                                ? (details) => _focusAt(
+                                    details.localPosition,
+                                    constraints.biggest,
+                                    controller,
+                                  )
+                                : null,
+                            child: Stack(
+                              key: _surfaceKey,
+                              fit: StackFit.expand,
+                              children: [
+                                const ColoredBox(color: Color(0xFF332E31)),
+                                if (ready) _buildPreview(controller),
+                                if (ready || _capturing)
+                                  LiveNailOverlay(
+                                    nails: _capturing ? null : _preview?.nails,
+                                    imageSize: _preview?.size,
+                                    unavailable: _previewUnavailable,
+                                    capturing: _capturing,
+                                  ),
+                                if (ready &&
+                                    !_capturing &&
+                                    _focusLocation != null)
+                                  ..._buildFocusIndicator(constraints.biggest),
+                                if (!ready && !_capturing) _buildUnavailable(),
+                              ],
+                            ),
+                          ),
                         ),
                       ),
                     ),

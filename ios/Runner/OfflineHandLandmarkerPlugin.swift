@@ -36,18 +36,22 @@ final class OfflineHandLandmarkerPlugin: NSObject, FlutterPlugin {
   }
 
   func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
-    guard call.method == "detectImage" else {
+    guard call.method == "detectImage" || call.method == "detectFrame" else {
       result(FlutterMethodNotImplemented)
       return
     }
-    guard let arguments = call.arguments as? [String: Any], let path = arguments["path"] as? String else {
-      result(FlutterError(code: "INVALID_ARGUMENT", message: "A canonical image file path is required.", details: nil))
+    let arguments = call.arguments as? [String: Any]
+    let path = call.method == "detectImage" ? arguments?["path"] as? String : nil
+    let frame = call.method == "detectFrame" ? (arguments?["bytes"] as? FlutterStandardTypedData)?.data : nil
+    guard path != nil || frame != nil else {
+      result(FlutterError(code: "INVALID_ARGUMENT", message: "A canonical image is required.", details: nil))
       return
     }
     worker.async { [self] in
       autoreleasepool {
         do {
-          guard let image = UIImage(contentsOfFile: path), let cgImage = image.cgImage else {
+          let image = frame.flatMap { UIImage(data: $0) } ?? path.flatMap { UIImage(contentsOfFile: $0) }
+          guard let cgImage = image?.cgImage else {
             throw NSError(domain: "OfflineNail", code: 1, userInfo: [NSLocalizedDescriptionKey: "The image cannot be decoded."])
           }
           let started = Date()
@@ -57,9 +61,13 @@ final class OfflineHandLandmarkerPlugin: NSObject, FlutterPlugin {
           for observation in request.results ?? [] {
             let recognized = try observation.recognizedPoints(.all)
             let points = Self.jointOrder.compactMap { recognized[$0] }
-            // Do not invent coordinates for missing/uncertain joints. Nail segmentation
-            // can still proceed independently when a full hand is not available.
-            guard points.count == 21, points.allSatisfy({ $0.confidence >= 0.1 }) else { continue }
+            // A wrist near the frame boundary should not discard good fingertips.
+            // Dart checks confidence separately for each tip and distal joint.
+            guard points.count == 21,
+                  points.allSatisfy({ $0.location.x.isFinite && $0.location.y.isFinite }),
+                  [4, 8, 12, 16, 20].contains(where: {
+                    points[$0].confidence >= 0.55 && points[$0 - 1].confidence >= 0.55
+                  }) else { continue }
             let handedness: String
             switch observation.chirality {
             case .left: handedness = "Left"

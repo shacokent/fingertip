@@ -10,6 +10,15 @@ void main() {
     yield LicenseEntryWithLineBreaks([
       'Nail segmentation model & sample',
     ], await rootBundle.loadString('assets/licenses/nail_model.txt'));
+    final samNotice = await rootBundle.loadString(
+      'assets/licenses/mobile_sam_notice.txt',
+    );
+    final samLicense = await rootBundle.loadString(
+      'assets/licenses/mobile_sam.txt',
+    );
+    yield LicenseEntryWithLineBreaks([
+      'MobileSAM',
+    ], '$samNotice\n\n$samLicense');
     final notice = await rootBundle.loadString(
       'assets/models/MEDIAPIPE_NOTICE.txt',
     );

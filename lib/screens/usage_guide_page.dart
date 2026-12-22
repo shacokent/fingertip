@@ -295,6 +295,8 @@ Future<void> showGuideTopic(BuildContext context, GuideTopic initial) {
           GuideTopic.nailCamera => GuideTopic.nailStyles,
           GuideTopic.nailStyles => GuideTopic.nailEdges,
           GuideTopic.nailEdges => GuideTopic.nailDetail,
+          GuideTopic.pressOn => GuideTopic.pressOnEffects,
+          GuideTopic.pressOnEffects => GuideTopic.pressOnScan,
           GuideTopic.liveMakeup => GuideTopic.photoMakeup,
           GuideTopic.photoMakeup => GuideTopic.makeupParts,
           GuideTopic.makeupParts => GuideTopic.makeupDetail,

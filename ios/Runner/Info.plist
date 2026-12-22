@@ -67,9 +67,9 @@
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
 	<key>NSCameraUsageDescription</key>
-	<string>用于拍摄美甲照片、实时预览妆效和拍照，图像在手机本地处理。</string>
+	<string>用于拍摄手部、穿戴甲实物卡和妆造照片、实时预览妆效，图像在手机本地处理。</string>
 	<key>NSPhotoLibraryUsageDescription</key>
-	<string>用于选择美甲或妆造照片，在手机本地进行试戴与试妆。</string>
+	<string>用于选择手部、穿戴甲实物卡或妆造照片，在手机本地进行试戴与试妆。</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>用于将您主动保存的美甲或妆造效果图片写入相册。</string>
 </dict>

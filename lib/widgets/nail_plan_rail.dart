@@ -13,6 +13,7 @@ class NailPlanRail extends StatefulWidget {
     required this.onSelect,
     required this.onRename,
     required this.onDelete,
+    this.trailing,
   });
 
   final Map<int, String> plans;
@@ -23,6 +24,7 @@ class NailPlanRail extends StatefulWidget {
   final ValueChanged<int> onSelect;
   final VoidCallback onRename;
   final VoidCallback? onDelete;
+  final Widget? trailing;
 
   @override
   State<NailPlanRail> createState() => _NailPlanRailState();
@@ -209,6 +211,7 @@ class _NailPlanRailState extends State<NailPlanRail> {
                 ),
             ],
           ),
+          ?widget.trailing,
         ],
       ),
     ),

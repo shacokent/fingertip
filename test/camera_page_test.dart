@@ -109,7 +109,10 @@ void main() {
       camera.captureGate!.complete(XFile('/test/nail-photo.jpg'));
       await _until(tester, () => shot != null);
       await tester.pump(const Duration(milliseconds: 400));
-      expect(shot, (path: '/test/nail-photo.jpg', mirrored: false));
+      expect(shot!.path, '/test/nail-photo.jpg');
+      expect(shot!.mirrored, isFalse);
+      expect(shot!.preview!.nails, hasLength(2));
+      expect(shot!.preview!.frame.planes.single.bytes[2], 255);
       expect(find.byType(CameraPage), findsNothing);
       expect(engine.closed, 1);
       expect(camera.events.where((event) => event == 'capture').length, 2);
@@ -118,6 +121,22 @@ void main() {
     },
     variant: TargetPlatformVariant.only(TargetPlatform.iOS),
   );
+
+  testWidgets('expired preview cannot be substituted for a later shot', (
+    tester,
+  ) async {
+    NailCapture? shot;
+    await _open(tester, engine, camera, onReturn: (result) => shot = result);
+    camera.frame(bright: true);
+    await _until(tester, () => find.text('已识别到 2 个指甲').evaluate().isNotEmpty);
+    await tester.pump(const Duration(milliseconds: 950));
+    expect(find.text('已识别到 2 个指甲'), findsNothing);
+    await tester.tap(find.byType(FilledButton));
+    await _until(tester, () => shot != null);
+    expect(shot!.preview, isNull);
+    await tester.pump(const Duration(milliseconds: 400));
+    await _disposeTree(tester);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
   testWidgets('pausing discards an in-flight result and reconnects on resume', (
     tester,
@@ -149,6 +168,45 @@ void main() {
     await _close(tester);
     expect(tester.takeException(), isNull);
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
+  testWidgets(
+    'a wider field starts a clean preview, then returns to the main lens',
+    (tester) async {
+      camera.minZoom = .5;
+      await _open(tester, engine, camera);
+      camera.frame(bright: true);
+      await _until(tester, () => find.text('已识别到 2 个指甲').evaluate().isNotEmpty);
+      await tester.tap(find.text('全手取景'));
+      await _until(tester, () => camera.streamStarts == 2);
+      expect(camera.zooms, [.75]);
+      expect(find.text('已识别到 2 个指甲'), findsNothing);
+      expect(find.text('标准取景'), findsOneWidget);
+      await tester.tap(find.text('标准取景'));
+      await _until(tester, () => camera.streamStarts == 3);
+      expect(find.text('全手取景'), findsOneWidget);
+      expect(camera.zooms, [.75]);
+      await _close(tester);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
+  );
+
+  testWidgets(
+    'physical ultra-wide is optional and never chosen as the main lens',
+    (tester) async {
+      camera.hasUltraWide = true;
+      await _open(tester, engine, camera);
+      expect(camera.lenses.single, 'test-camera');
+      await tester.tap(find.text('全手取景'));
+      await _until(tester, () => camera.streamStarts == 2);
+      expect(camera.lenses.last, 'ultra-wide');
+      expect(camera.zooms, [1.35]);
+      await tester.tap(find.text('标准取景'));
+      await _until(tester, () => camera.streamStarts == 3);
+      expect(camera.lenses.last, 'test-camera');
+      await _close(tester);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
 
   testWidgets('front-only devices keep the nail preview direction', (
     tester,
@@ -620,13 +678,34 @@ class _Camera extends CameraPlatform {
   final exposureCameraIds = <int>[];
 
   CameraLensDirection lens = CameraLensDirection.back;
+  bool hasUltraWide = false;
+  double minZoom = 1;
+  final zooms = <double>[];
+  final lenses = <String>[];
+
+  @override
+  Future<double> getMinZoomLevel(int cameraId) async => minZoom;
+  @override
+  Future<double> getMaxZoomLevel(int cameraId) async => 4;
+  @override
+  Future<void> setZoomLevel(int cameraId, double zoom) async {
+    zooms.add(zoom);
+  }
 
   @override
   Future<List<CameraDescription>> availableCameras() async => [
+    if (hasUltraWide)
+      const CameraDescription(
+        name: 'ultra-wide',
+        lensDirection: CameraLensDirection.back,
+        sensorOrientation: 90,
+        lensType: CameraLensType.ultraWide,
+      ),
     CameraDescription(
       name: 'test-camera',
       lensDirection: lens,
       sensorOrientation: 90,
+      lensType: CameraLensType.wide,
     ),
   ];
 
@@ -635,7 +714,10 @@ class _Camera extends CameraPlatform {
     CameraDescription description,
     ResolutionPreset? preset, {
     bool enableAudio = false,
-  }) async => ++cameraSequence;
+  }) async {
+    lenses.add(description.name);
+    return ++cameraSequence;
+  }
 
   @override
   Future<void> initializeCamera(

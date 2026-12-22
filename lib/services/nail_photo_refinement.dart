@@ -419,7 +419,8 @@ Future<List<NailRegion>> refinePhotoNails({
   required int imageWidth,
   required int imageHeight,
   required List<NailRegion> nails,
-  required List<double> coarseProbabilities,
+  // A confirmed live mask is a seed, not a raw probability field.
+  required List<double>? coarseProbabilities,
   required NailSegmentationEngine engine,
   void Function(String)? onStage,
   PhotoCropPredictor? predictor,
@@ -429,8 +430,9 @@ Future<List<NailRegion>> refinePhotoNails({
 }) async {
   if (imageWidth <= 0 ||
       imageHeight <= 0 ||
-      coarseProbabilities.length != 128 * 128 ||
-      coarseProbabilities.any((p) => !p.isFinite || p < 0 || p > 1) ||
+      (coarseProbabilities != null &&
+          (coarseProbabilities.length != 128 * 128 ||
+              coarseProbabilities.any((p) => !p.isFinite || p < 0 || p > 1))) ||
       !contourThreshold.isFinite ||
       contourThreshold <= 0 ||
       contourThreshold >= 1) {

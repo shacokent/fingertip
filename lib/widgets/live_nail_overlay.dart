@@ -59,7 +59,9 @@ class LiveNailOverlay extends StatelessWidget {
           accent = const Color(0xFFFFD8A3);
         } else {
           title = '已识别到 ${visible.length} 个指甲';
-          hint = '可继续调整角度，再按快门';
+          hint = visible.length < 5
+              ? '如果还有漏标，稍微拉远，让指尖离开画面边缘'
+              : '保持手部稳定，按快门锁定已标记的甲面';
           icon = Icons.check_circle_outline_rounded;
           accent = const Color(0xFFAAFFD6);
         }

@@ -106,6 +106,14 @@ void main() {
       await tap(key('inline-style-wine'));
       await tap(key('nail-plan-add'));
       await tap(key('nail-tool-sets'));
+      await tester.scrollUntilVisible(
+        key('nail-set-porcelain'),
+        220,
+        scrollable: find.descendant(
+          of: find.byKey(const PageStorageKey('nail-sets')),
+          matching: find.byType(Scrollable),
+        ),
+      );
       await tap(key('nail-set-porcelain'));
       expect(
         tester

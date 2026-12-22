@@ -2430,6 +2430,9 @@ final List<NailStyle> _builtInNailCatalog = List.unmodifiable([
     patternScale: 1.19,
     finishGloss: 1.10,
   ),
+  ..._ribbonStyles,
+  ..._paintedStyles,
+  ..._salonColorStyles,
 ]);
 
 NailStyle _s(

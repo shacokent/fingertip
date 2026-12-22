@@ -45,18 +45,20 @@ class MainActivity : FlutterActivity() {
         val assetPath = loader.getLookupKeyForAsset("assets/models/hand_landmarker.task")
         channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "offline_nail/hand_landmarker")
         channel!!.setMethodCallHandler { call, result ->
-            if (call.method != "detectImage") {
+            if (call.method != "detectImage" && call.method != "detectFrame") {
                 result.notImplemented()
                 return@setMethodCallHandler
             }
-            val path = call.argument<String>("path")
-            if (path.isNullOrBlank()) {
-                result.error("INVALID_ARGUMENT", "A canonical image file path is required.", null)
+            val path = call.argument<String>("path").orEmpty()
+            val live = call.method == "detectFrame"
+            val frame = if (live) call.argument<ByteArray>("bytes") else null
+            if ((live && (frame == null || frame.isEmpty())) || (!live && path.isBlank())) {
+                result.error("INVALID_ARGUMENT", "A canonical image is required.", null)
                 return@setMethodCallHandler
             }
             worker.execute {
                 try {
-                    require(File(path).isFile) { "The selected image is no longer available." }
+                    if (frame == null) require(File(path).isFile) { "The selected image is no longer available." }
                     val started = SystemClock.elapsedRealtime()
                     if (detector == null) {
                         val baseOptions = BaseOptions.builder().setModelAssetPath(assetPath).build()
@@ -70,7 +72,8 @@ class MainActivity : FlutterActivity() {
                             .build()
                         detector = HandLandmarker.createFromOptions(applicationContext, options)
                     }
-                    val bitmap = BitmapFactory.decodeFile(path)
+                    val bitmap = (if (frame != null) BitmapFactory.decodeByteArray(frame, 0, frame.size)
+                                  else BitmapFactory.decodeFile(path))
                         ?: throw IllegalArgumentException("The image cannot be decoded.")
                     try {
                         val image = BitmapImageBuilder(bitmap).build()
@@ -106,7 +109,7 @@ class MainActivity : FlutterActivity() {
                         .joinToString(" <- ") { cause ->
                             "${cause.javaClass.simpleName}: ${cause.message ?: "(no message)"}"
                         }
-                        .replace(path, "<local-image>")
+                        .let { if (path.isEmpty()) it else it.replace(path, "<local-image>") }
                         .take(2400)
                     Log.e("OfflineNailHand", safeMessage)
                     main.post {

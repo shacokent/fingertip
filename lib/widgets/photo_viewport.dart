@@ -13,6 +13,8 @@ class PhotoViewport extends StatefulWidget {
     this.onTap,
     this.onSceneDrag,
     this.onSceneDragStart,
+    this.overlay,
+    this.pickOverlayDrag,
     this.interactionBounds,
     this.enabled = true,
     this.minScale = .5,
@@ -24,6 +26,14 @@ class PhotoViewport extends StatefulWidget {
   final ValueChanged<Offset>? onTap;
   final ValueChanged<Offset>? onSceneDrag;
   final VoidCallback? onSceneDragStart;
+
+  /// A screen-sized overlay shares the photo's recognizer. A second finger
+  /// always changes the view, even when the first one landed on a handle.
+  final Widget? overlay;
+
+  /// Given the initial viewport position, return a handler for absolute
+  /// viewport positions during this drag, or null to pan the photograph.
+  final ValueChanged<Offset>? Function(Offset down)? pickOverlayDrag;
   final Rect? interactionBounds;
   final bool enabled;
   final double minScale, maxScale;
@@ -34,11 +44,13 @@ class PhotoViewport extends StatefulWidget {
 
 class _PhotoViewportState extends State<PhotoViewport> {
   Matrix4 _start = Matrix4.identity();
+  Offset _down = Offset.zero;
   Offset _startFocal = Offset.zero, _lastFocal = Offset.zero;
   double _startScale = 1, _detailScale = 1, _detailRotation = 0;
   int _pointers = 0;
   final _activePointers = <int>{};
   bool _hadMultiplePointers = false, _sceneDrag = false, _dragStarted = false;
+  ValueChanged<Offset>? _overlayDrag;
 
   void _begin(Offset focal, int pointers, double scale, double rotation) {
     _start = widget.controller.value.clone();
@@ -51,6 +63,9 @@ class _PhotoViewportState extends State<PhotoViewport> {
     _detailRotation = rotation;
     _pointers = pointers;
     _hadMultiplePointers |= pointers > 1;
+    _overlayDrag = _hadMultiplePointers || pointers != 1
+        ? null
+        : widget.pickOverlayDrag?.call(focal);
     final point = widget.controller.toScene(focal);
     _sceneDrag =
         !_hadMultiplePointers &&
@@ -69,6 +84,10 @@ class _PhotoViewportState extends State<PhotoViewport> {
         details.scale,
         details.rotation,
       );
+      return;
+    }
+    if (_overlayDrag != null && details.pointerCount == 1) {
+      _overlayDrag!(details.localFocalPoint);
       return;
     }
     if (_sceneDrag && details.pointerCount == 1) {
@@ -104,18 +123,22 @@ class _PhotoViewportState extends State<PhotoViewport> {
   Widget build(BuildContext context) => MediaQuery(
     // Let photo gestures claim the pointer before the compact layout's outer
     // vertical scroll view. Scrolling the controls remains unchanged.
-    data: MediaQuery.of(
-      context,
-    ).copyWith(gestureSettings: const DeviceGestureSettings(touchSlop: 6)),
+    data: MediaQuery.of(context).copyWith(
+      gestureSettings: DeviceGestureSettings(
+        touchSlop: widget.pickOverlayDrag == null ? 6 : 2,
+      ),
+    ),
     child: Listener(
       onPointerDown: (event) {
         if (_activePointers.isEmpty) {
+          _down = event.localPosition;
           _hadMultiplePointers = false;
         }
         _activePointers.add(event.pointer);
         if (_activePointers.length > 1) {
           _hadMultiplePointers = true;
           _sceneDrag = false;
+          _overlayDrag = null;
         }
       },
       onPointerUp: (event) => _activePointers.remove(event.pointer),
@@ -135,24 +158,43 @@ class _PhotoViewportState extends State<PhotoViewport> {
             ? null
             : (details) {
                 _dragStarted = false;
-                _begin(details.localFocalPoint, details.pointerCount, 1, 0);
+                // ScaleGestureRecognizer begins at the recognition threshold.
+                // Keep the travel up to that point for short precision drags.
+                final movePiece =
+                    (widget.onSceneDrag != null ||
+                        widget.pickOverlayDrag != null) &&
+                    !_hadMultiplePointers &&
+                    _activePointers.length == 1;
+                _begin(
+                  movePiece ? _down : details.localFocalPoint,
+                  details.pointerCount,
+                  1,
+                  0,
+                );
               },
         onScaleUpdate: !widget.enabled ? null : _update,
         onScaleEnd: !widget.enabled
             ? null
             : (_) {
                 _sceneDrag = false;
+                _overlayDrag = null;
                 _dragStarted = false;
               },
-        child: AnimatedBuilder(
-          animation: widget.controller,
-          builder: (context, child) => Transform(
-            transform: widget.controller.value,
-            alignment: Alignment.topLeft,
-            transformHitTests: false,
-            child: child,
-          ),
-          child: SizedBox.expand(child: widget.child),
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            AnimatedBuilder(
+              animation: widget.controller,
+              builder: (context, child) => Transform(
+                transform: widget.controller.value,
+                alignment: Alignment.topLeft,
+                transformHitTests: false,
+                child: child,
+              ),
+              child: SizedBox.expand(child: widget.child),
+            ),
+            ?widget.overlay,
+          ],
         ),
       ),
     ),

@@ -215,6 +215,8 @@ void main() {
             NailPattern.catEye,
             NailPattern.velvet,
             NailPattern.chromeFrench,
+            NailPattern.glassCatEye,
+            NailPattern.diamondDust,
           ]) {
             final style = _style(kind),
                 nail = fixture.nail.copyWith(angle: .37);

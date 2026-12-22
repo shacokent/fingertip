@@ -2,35 +2,59 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import '../models/nail_models.dart';
+import '../models/press_on.dart';
 import '../services/nail_surface.dart';
+import '../services/press_on_art.dart' show tipOutline;
 
 /// A local practice surface. Nothing here writes to the user's try-on.
 class NailLessonDemo extends StatefulWidget {
-  const NailLessonDemo({super.key, required this.lesson})
-    : assert(lesson >= 0 && lesson < 3);
+  const NailLessonDemo({super.key, required this.lesson});
 
-  final int lesson;
+  final NailPractice lesson;
 
   @override
   State<NailLessonDemo> createState() => _NailLessonDemoState();
 }
 
 class _NailLessonDemoState extends State<NailLessonDemo> {
-  final _values = [1.0, 0.0, -30.0];
+  final _values = <NailPractice, double>{};
 
   @override
   Widget build(BuildContext context) {
-    final index = widget.lesson;
-    final value = _values[index];
-    final (label, start, end, low, high, steps) = switch (index) {
-      0 => ('甲缘留边', '远', '近', 0.0, 4.0, 4),
-      1 => ('刷甲顺序', '起笔', '叠色', 0.0, 3.0, 3),
-      _ => ('磁棒倾角', '左低', '右低', -45.0, 45.0, 6),
+    final lesson = widget.lesson;
+    final (label, start, end, low, high, steps, initial) = switch (lesson) {
+      NailPractice.edges => ('甲缘留边', '远', '近', 0.0, 4.0, 4, 1.0),
+      NailPractice.coat => ('刷甲顺序', '起笔', '叠色', 0.0, 3.0, 3, 0.0),
+      NailPractice.catEye => ('磁棒倾角', '左低', '右低', -45.0, 45.0, 6, -30.0),
+      NailPractice.pressOn => ('甲片对位', '向左', '向右', -2.0, 2.0, 4, -1.0),
+      NailPractice.squareFrench => ('平头法式', '打底', '填白', 0.0, 3.0, 3, 1.0),
     };
-    String describe(double v) => switch (index) {
-      0 => const ['留边太宽', '再靠近一点', '留一线空隙', '贴到白线', '刷到皮肤'][v.round()],
-      1 => const ['先刷中间', '补左侧', '补齐右侧', '再薄涂一层'][v.round()],
-      _ => v == 0 ? '水平光带' : '${v < 0 ? "左低" : "右低"} ${v.abs().round()}°',
+    final value = _values[lesson] ?? initial;
+    String describe(double v) => switch (lesson) {
+      NailPractice.edges => const [
+        '留边太宽',
+        '再靠近一点',
+        '留一线空隙',
+        '贴到白线',
+        '刷到皮肤',
+      ][v.round()],
+      NailPractice.coat => const ['先刷中间', '补左侧', '补齐右侧', '再薄涂一层'][v.round()],
+      NailPractice.squareFrench => const [
+        '平头打底',
+        '定三个点',
+        '连成弧线',
+        '填白甲尖',
+      ][v.round()],
+      NailPractice.catEye =>
+        v == 0 ? '水平光带' : '${v < 0 ? "左低" : "右低"} ${v.abs().round()}°',
+      NailPractice.pressOn => const [
+        '右侧露甲',
+        '稍偏左',
+        '中线对齐',
+        '稍偏右',
+        '左侧露甲',
+      ][v.round() + 2],
     };
 
     const edge = TextStyle(fontSize: 12, color: Color(0xFF73535B));
@@ -40,7 +64,7 @@ class _NailLessonDemoState extends State<NailLessonDemo> {
         RepaintBoundary(
           child: CustomPaint(
             size: const Size(double.infinity, 156),
-            painter: _NailStudy(index, value),
+            painter: _NailStudy(lesson, value),
           ),
         ),
         const SizedBox(height: 4),
@@ -69,13 +93,13 @@ class _NailLessonDemoState extends State<NailLessonDemo> {
         Semantics(
           label: '$label，从$start到$end',
           child: Slider(
-            key: ValueKey('nail-lesson-slider-$index'),
+            key: ValueKey('nail-lesson-slider-${lesson.index}'),
             value: value,
             min: low,
             max: high,
             divisions: steps,
             semanticFormatterCallback: describe,
-            onChanged: (v) => setState(() => _values[index] = v),
+            onChanged: (v) => setState(() => _values[lesson] = v),
           ),
         ),
       ],
@@ -86,7 +110,7 @@ class _NailLessonDemoState extends State<NailLessonDemo> {
 class _NailStudy extends CustomPainter {
   const _NailStudy(this.lesson, this.value);
 
-  final int lesson;
+  final NailPractice lesson;
   final double value;
 
   @override
@@ -96,9 +120,9 @@ class _NailStudy extends CustomPainter {
     canvas.translate(size.width / 2, size.height / 2);
     canvas.scale(scale);
     switch (lesson) {
-      case 0:
+      case NailPractice.edges:
         _edgeStudy(canvas);
-      case 1:
+      case NailPractice.coat:
         // Keep two samples unchanged as the eye compares the middle nail.
         for (final side in [-1, 0, 1]) {
           canvas.save();
@@ -118,7 +142,7 @@ class _NailStudy extends CustomPainter {
           }
           canvas.restore();
         }
-      case 2:
+      case NailPractice.catEye:
         final angle = value * math.pi / 180;
         canvas.save();
         canvas.translate(-60, 0);
@@ -127,8 +151,127 @@ class _NailStudy extends CustomPainter {
         canvas.restore();
         canvas.translate(60, 0);
         _nail(canvas, bandAngle: angle);
+      case NailPractice.pressOn:
+        const shapes = [TipShape.short, TipShape.oval, TipShape.almond];
+        for (final (i, shape) in shapes.indexed) {
+          canvas.save();
+          canvas.translate((i - 1) * 84, 0);
+          _alignTip(canvas, shape);
+          canvas.restore();
+        }
+      case NailPractice.squareFrench:
+        for (final i in [-1, 0, 1]) {
+          canvas.save();
+          canvas.translate(83.0 * i, 0);
+          if (i != 0) canvas.scale(.74);
+          _squareFrench(
+            canvas,
+            i == 0
+                ? value.round()
+                : i < 0
+                ? 0
+                : 3,
+          );
+          canvas.restore();
+        }
     }
     canvas.restore();
+  }
+
+  void _squareFrench(Canvas canvas, int stage) {
+    const bounds = Rect.fromLTRB(-34, -65, 34, 65);
+    final outline = RRect.fromRectAndCorners(
+      bounds,
+      topLeft: const Radius.circular(4),
+      topRight: const Radius.circular(4),
+      bottomLeft: const Radius.elliptical(34, 26),
+      bottomRight: const Radius.elliptical(34, 26),
+    );
+    canvas.drawRRect(
+      outline,
+      Paint()
+        ..shader = const LinearGradient(
+          colors: [Color(0xFFBC756E), Color(0xFFF3C3B3), Color(0xFFBD786F)],
+          stops: [0, .35, 1],
+        ).createShader(bounds),
+    );
+    canvas.clipRRect(outline);
+    final white = Paint()..color = const Color(0xFFFFFDF7);
+    if (stage == 1) {
+      for (final x in [-30.0, 0.0, 30.0]) {
+        canvas.drawCircle(Offset(x, x == 0 ? -43 : -30), 2.8, white);
+      }
+    } else if (stage > 1) {
+      final line = Path()
+        ..moveTo(-34, -26)
+        ..quadraticBezierTo(0, -60, 34, -26);
+      if (stage == 2) {
+        white
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2.6;
+      } else {
+        line
+          ..lineTo(34, -65)
+          ..lineTo(-34, -65)
+          ..close();
+      }
+      canvas.drawPath(line, white);
+    }
+    canvas.drawRRect(
+      RRect.fromLTRBR(-21, -16, -16, 25, const Radius.circular(3)),
+      Paint()..color = const Color(0x80ffffff),
+    );
+  }
+
+  void _alignTip(Canvas canvas, TipShape shape) {
+    const finger = Rect.fromLTRB(-34, -34, 34, 71);
+    canvas.drawRRect(
+      RRect.fromRectAndCorners(
+        finger,
+        topLeft: const Radius.circular(34),
+        topRight: const Radius.circular(34),
+        bottomLeft: const Radius.circular(10),
+        bottomRight: const Radius.circular(10),
+      ),
+      Paint()
+        ..shader = const LinearGradient(
+          colors: [Color(0xFFD89579), Color(0xFFFFDAC2), Color(0xFFDA927A)],
+        ).createShader(finger),
+    );
+    final axis = Paint()
+      ..color = const Color(0xFF6D253E)
+      ..strokeWidth = 2
+      ..strokeCap = StrokeCap.round;
+    canvas.drawLine(const Offset(0, 40), const Offset(0, 65), axis);
+    canvas.drawRRect(
+      RRect.fromLTRBR(-21.5, -22, 21.5, 39, const Radius.circular(20)),
+      Paint()..color = const Color(0xFFFFE7DB),
+    );
+
+    // The reference stays on the finger while only the press-on moves.
+    const width = 46.0;
+    final height = width * shape.aspect;
+    canvas.translate(value * 4, 40);
+    canvas.rotate(value * .045);
+    canvas.save();
+    canvas.translate(-width / 2, -height);
+    canvas.scale(width / 100, height / 150);
+    final plate = tipOutline(shape);
+    canvas.drawShadow(plate, const Color(0x8C4D152D), 4, false);
+    canvas.drawPath(
+      plate,
+      Paint()
+        ..shader = const LinearGradient(
+          colors: [Color(0xFF77223D), Color(0xFFE68498), Color(0xFF93314E)],
+          stops: [0, .29, 1],
+        ).createShader(plate.getBounds()),
+    );
+    canvas.restore();
+    canvas.drawLine(
+      Offset(0, -height + 9),
+      const Offset(0, -1),
+      axis..color = Colors.white,
+    );
   }
 
   void _strokeArrow(Canvas canvas, double x) {

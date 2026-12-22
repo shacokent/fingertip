@@ -7,6 +7,8 @@ import 'package:offline_nail_demo/services/local_works.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
 import 'package:offline_nail_demo/models/nail_models.dart';
+import 'package:offline_nail_demo/models/polish_shape.dart';
+import 'package:offline_nail_demo/models/press_on.dart';
 import 'package:offline_nail_demo/screens/editor_page.dart';
 import 'package:offline_nail_demo/screens/diy_studio_page.dart';
 import 'package:offline_nail_demo/services/diy_library.dart';
@@ -29,6 +31,381 @@ void main() {
     if (await temporary.exists()) await temporary.delete(recursive: true);
   });
 
+  testWidgets('press-on adjustments stay on one nail and one plan', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 640);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await _open(tester, library, twoNails: true, textScale: 1.3);
+    Future<void> tap(String name) =>
+        _tapVisible(tester, find.byKey(ValueKey(name)));
+    final original = _scene(tester).nails.first;
+    PressOnStyle piece(int id) => _scene(tester).styles[id] as PressOnStyle;
+    await tap('nail-tool-pressOn');
+    await tap('tip-kit-lagoon');
+    expect(piece(0).slot, 0);
+    expect(piece(1).slot, 4);
+    await tap('nail-plan-add');
+    await tap('tip-reverse');
+    expect(piece(0).slot, 4);
+    final center = tester.getCenter(find.byType(NailScene));
+    await tester.tapAt(center);
+    await tester.pumpAndSettle();
+    expect(find.text('尺寸'), findsOneWidget);
+    expect(find.text('宽度'), findsNothing);
+    expect(find.text('长度'), findsNothing);
+    expect(find.text('左右'), findsNothing);
+    expect(find.text('上下'), findsNothing);
+    await _tapVisible(tester, find.byTooltip('增大'));
+    expect(piece(0).fit.scale, 1.01);
+    await tap('tip-flip');
+    expect(piece(0).fit.degrees, 180);
+    expect(piece(1).fit, defaultTipFit);
+    await tap('tip-flip');
+    expect(piece(0).fit.degrees, 0);
+    expect(piece(0).fit.scale, 1.01);
+    await tester.dragFrom(center, const Offset(14, 10));
+    await tester.pumpAndSettle();
+    final corrected = piece(0).fit;
+    expect(corrected.shift, isNot(Offset.zero));
+    await tap('tip-change');
+    await tap('tip-slot-3');
+    expect(piece(0).slot, 3);
+    expect(piece(0).fit, corrected);
+    expect(piece(1).fit, defaultTipFit);
+    expect(find.text('尺寸'), findsNothing);
+    expect(find.text('返回微调'), findsOneWidget);
+    await tap('tip-slot-1');
+    expect(piece(0).slot, 1);
+    expect(piece(0).fit, corrected);
+    await _tapVisible(tester, find.byTooltip('撤销'));
+    expect(piece(0).slot, 3);
+    expect(find.text('返回微调'), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('尺寸'), findsOneWidget);
+    expect(piece(0).fit, corrected);
+    await tap('tip-finish');
+    await tap('tip-hand-right');
+    expect(piece(0).slot, 3);
+    expect(piece(0).fit, corrected);
+    expect(piece(0).hand, TipHand.right);
+    expect(piece(1).hand, TipHand.right);
+    await _tapVisible(tester, find.byTooltip('撤销'));
+    expect(piece(0).hand, TipHand.left);
+    expect(piece(0).fit, corrected);
+    await tap('tip-hand-right');
+    await tap('nail-plan-1');
+    await _until(tester, () => piece(0).slot == 0);
+    expect(piece(0).hand, TipHand.left);
+    expect(piece(0).fit, defaultTipFit);
+    await tap('nail-plan-2');
+    await _until(tester, () => piece(0).slot == 3);
+    expect(piece(0).hand, TipHand.right);
+    expect(piece(0).fit, corrected);
+    expect(_scene(tester).nails.first, same(original));
+    expect(tester.takeException(), isNull);
+    await _close(tester);
+  });
+
+  testWidgets(
+    'polish and finished tips keep separate tools, looks and lighting in each plan',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(360, 760);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await _open(tester, library, twoNails: true);
+      Finder key(String id) => find.byKey(ValueKey(id));
+      Future<void> tap(String id) => _tapVisible(tester, key(id));
+      Future<void> slide(String id, double amount) async {
+        await tester.ensureVisible(key(id));
+        await tester.pumpAndSettle();
+        final rect = tester.getRect(key(id));
+        await tester.tapAt(
+          Offset(rect.left + rect.width * amount, rect.center.dy),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      PressOnStyle selected() => _scene(tester).styles[0] as PressOnStyle;
+      final view = tester.getRect(find.byType(PhotoViewport));
+      expect(tester.getCenter(key('nail-tool-pressOn')).dy, lessThan(view.top));
+      expect(
+        tester.getCenter(key('nail-tool-sets')).dy,
+        greaterThan(view.bottom),
+      );
+      await tap('inline-style-wine');
+      await tap('nail-tool-finish');
+      await slide('nail-coat-amount', .3);
+      await slide('nail-gloss', .4);
+      final plain = _scene(tester);
+      expect(plain.coatAmounts[0], lessThan(1));
+      await tap('nail-tool-pressOn');
+      expect(selected().kit, PressOnKit.lagoon);
+      expect(tester.getRect(find.byType(PhotoViewport)), view);
+      expect(key('nail-tool-choose'), findsNothing);
+      expect(key('nail-tool-edges'), findsNothing);
+      expect(find.text('甲缘'), findsNothing);
+      expect(find.text('套系'), findsOneWidget);
+      expect(find.text('效果'), findsOneWidget);
+      expect(_scene(tester).coatAmounts, isEmpty);
+      expect(_scene(tester).styles.values, everyElement(isA<PressOnStyle>()));
+      await tap('nail-tool-finish');
+      expect(find.byType(Slider), findsNWidgets(2));
+      expect(find.text('薄涂'), findsNothing);
+      expect(find.text('单指'), findsNothing);
+      expect(key('nail-coat-amount'), findsNothing);
+      await slide('nail-gloss', .9);
+      await slide('light-direction', .8);
+      final lit = _scene(tester);
+      await tap('nail-large-view');
+      expect(key('nail-coat-amount'), findsNothing);
+      expect(key('nail-large-contour'), findsNothing);
+      await tap('nail-large-done');
+      await tap('nail-tool-sets');
+      await tester.tapAt(view.center);
+      await tester.pumpAndSettle();
+      await slide('tip-slider', .6);
+      final fit = selected().fit;
+      expect(fit.scale, greaterThan(1));
+      final before = lit.renderer.placedTip(lit.nails.first, selected());
+      await tap('tip-change');
+      await _tapVisible(tester, find.byTooltip('下一套'));
+      await tap('tip-slot-1');
+      expect(selected().kit, PressOnKit.starlight);
+      final after = lit.renderer.placedTip(lit.nails.first, selected());
+      expect(after.center, before.center);
+      expect(after.width, before.width);
+      expect(after.height / after.width, closeTo(TipShape.almond.aspect, .001));
+      await tap('tip-detail');
+      await tap('tip-slot-2');
+      await _tapVisible(tester, find.text('换上这片'));
+      expect(selected().slot, 2);
+      expect(selected().fit, fit);
+      expect(key('tip-slider'), findsNothing);
+      await tap('nail-large-view');
+      expect(key('nail-large-contour'), findsNothing);
+      expect(key('tip-slider'), findsOneWidget);
+      await tap('nail-large-done');
+      expect(find.text('返回微调'), findsOneWidget);
+      await tap('tip-change');
+      expect(key('tip-slider'), findsOneWidget);
+      await tap('tip-detail');
+      await tap('tip-slot-4');
+      await _tapVisible(tester, find.text('换上这片'));
+      expect(selected().slot, 4);
+      expect(selected().fit, fit);
+      expect(find.text('返回微调'), findsOneWidget);
+      expect(key('tip-slider'), findsNothing);
+      await tap('nail-tool-styles');
+      expect(_scene(tester).styles, plain.styles);
+      expect(_scene(tester).coatAmounts, plain.coatAmounts);
+      expect(_scene(tester).gloss, plain.gloss);
+      expect(key('nail-tool-choose'), findsOneWidget);
+      expect(key('nail-tool-edges'), findsOneWidget);
+      await tap('nail-tool-finish');
+      expect(key('nail-coat-amount'), findsOneWidget);
+      await tap('nail-plan-add');
+      await tap('nail-tool-pressOn');
+      expect(_scene(tester).gloss, lit.gloss);
+      expect(_scene(tester).lightDirection, lit.lightDirection);
+      expect(selected().fit, fit);
+      expect(selected().kit, PressOnKit.starlight);
+      await tap('tip-kit-lagoon');
+      expect(selected().fit, fit);
+      await tap('nail-plan-1');
+      expect(_scene(tester).styles, plain.styles);
+      expect(key('nail-tool-edges'), findsOneWidget);
+      await tap('nail-tool-pressOn');
+      expect(selected().kit, PressOnKit.starlight);
+      expect(selected().fit, fit);
+      await tap('nail-plan-2');
+      expect(selected().kit, PressOnKit.lagoon);
+      await tap('nail-tool-finish');
+      await tap('reset-nail-finish');
+      expect(_scene(tester).gloss, .65);
+      await tap('nail-tool-styles');
+      expect(_scene(tester).gloss, plain.gloss);
+      expect(_scene(tester).coatAmounts, plain.coatAmounts);
+      await _tapVisible(tester, find.byTooltip('撤销'));
+      expect(key('nail-tool-edges'), findsNothing);
+      expect(selected().kit, PressOnKit.lagoon);
+      await _tapVisible(tester, find.byTooltip('重做'));
+      expect(key('nail-tool-edges'), findsOneWidget);
+      expect(_scene(tester).styles, plain.styles);
+      expect(tester.takeException(), isNull);
+      await _close(tester);
+    },
+  );
+
+  testWidgets(
+    'tip handles follow a rotated view and one undo restores a whole drag',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(390, 844);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await _open(tester, library, twoNails: true);
+      Finder key(String id) => find.byKey(ValueKey(id));
+      Future<void> tap(String id) => _tapVisible(tester, key(id));
+      PressOnStyle tip() => _scene(tester).styles[0] as PressOnStyle;
+      await tap('nail-tool-pressOn');
+      await tap('tip-kit-lagoon');
+      final viewport = find.byType(PhotoViewport);
+      await tester.tapAt(tester.getCenter(viewport));
+      await tester.pumpAndSettle();
+      final normal = tester.widget<PhotoViewport>(viewport).controller;
+      normal.value = _viewAround(
+        tester.getSize(viewport).center(Offset.zero),
+        .32,
+        1.1,
+      );
+      final before = normal.value.clone();
+      await tester.pump();
+      await tap('nail-large-view');
+      final controller = tester.widget<PhotoViewport>(viewport).controller;
+      expect(
+        math.atan2(controller.value.entry(1, 0), controller.value.entry(0, 0)),
+        closeTo(.32, .001),
+      );
+      final size = tester.getSize(viewport);
+      controller.value = _viewAround(
+        size.center(Offset.zero),
+        math.pi / 2,
+        1.22,
+      );
+      await tester.pump();
+      final move = key('tip-move-handle'), turn = key('tip-rotate-handle');
+      final frame = key('tip-selection-frame');
+      final at = tester.getCenter(move);
+      final finger = await tester.startGesture(at);
+      for (int i = 0; i < 5; i++) {
+        await finger.moveBy(const Offset(5, 2));
+        await tester.pump();
+      }
+      await finger.up();
+      await tester.pumpAndSettle();
+      expect(
+        (tester.getCenter(move) - at - const Offset(25, 10)).distance,
+        lessThan(.1),
+      );
+      expect(tip().fit.shift.dx, greaterThan(0));
+      expect(tip().fit.shift.dy, lessThan(0));
+      final moved = tip().fit;
+      final center = tester.getCenter(frame);
+      final position = tester.getCenter(turn);
+      final vector = position - center;
+      // This zoom puts the upper right corner beyond the screen boundary.
+      // The handle remains inside the screen, on the same ray as the corner.
+      final extent = tester.getSize(frame);
+      final diagonal = Offset(extent.height, extent.width) / 2;
+      expect(vector.distance, lessThan(diagonal.distance));
+      expect(vector.direction, closeTo(diagonal.direction, .001));
+      await tester.tapAt(position);
+      await tester.pumpAndSettle();
+      expect(_scene(tester).selectedId, 0);
+      final goal =
+          center +
+          Offset(
+            vector.dx * math.cos(.5) - vector.dy * math.sin(.5),
+            vector.dx * math.sin(.5) + vector.dy * math.cos(.5),
+          );
+      final rotate = await tester.startGesture(position);
+      await rotate.moveTo(goal);
+      await rotate.up();
+      await tester.pumpAndSettle();
+      expect(tip().fit.degrees, closeTo(.5 * 180 / math.pi, .05));
+      expect(tip().fit.shift, moved.shift);
+      expect((tester.getCenter(frame) - center).distance, lessThan(.01));
+      final ray = tester.getCenter(turn) - center;
+      expect(ray.direction, closeTo((goal - center).direction, .001));
+      expect(tester.getRect(viewport).contains(tester.getCenter(turn)), isTrue);
+      await _tapVisible(tester, find.byTooltip('撤销'));
+      expect(tip().fit, moved);
+      await _tapVisible(tester, find.byTooltip('撤销'));
+      expect(tip().fit, defaultTipFit);
+      final oldView = controller.value.clone();
+      await tester.dragFrom(
+        tester.getTopLeft(viewport) + const Offset(50, 65),
+        const Offset(30, 18),
+      );
+      await tester.pumpAndSettle();
+      expect(controller.value.storage, isNot(orderedEquals(oldView.storage)));
+      expect(tip().fit, defaultTipFit);
+      final a = await tester.startGesture(tester.getCenter(turn), pointer: 9);
+      final b = await tester.startGesture(tester.getCenter(move), pointer: 10);
+      await a.moveBy(const Offset(20, 10));
+      await b.moveBy(const Offset(-25, -15));
+      await tester.pump();
+      await a.up();
+      await b.moveBy(const Offset(20, 10));
+      await b.up();
+      await tester.pumpAndSettle();
+      expect(tip().fit, defaultTipFit);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(key('nail-large-view'), findsOneWidget);
+      expect(normal.value.storage, orderedEquals(before.storage));
+      expect(key('tip-move-handle'), findsOneWidget);
+      final hold = await tester.startGesture(
+        tester.getCenter(key('hold-original-preview')),
+      );
+      await tester.pump();
+      expect(frame, findsNothing);
+      await hold.up();
+      await tester.pumpAndSettle();
+      expect(frame, findsOneWidget);
+      await tap('compare-toggle');
+      expect(frame, findsNothing);
+      await tap('compare-toggle');
+      expect(frame, findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await _close(tester);
+    },
+  );
+
+  testWidgets(
+    'large photo edits ordinary nail contours and single-finger coat on compact screens',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(320, 640);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await _open(tester, library, textScale: 1.3, twoNails: true);
+      Finder key(String id) => find.byKey(ValueKey(id));
+      Future<void> tap(String id) => _tapVisible(tester, key(id));
+      final normalHeight = tester.getSize(find.byType(PhotoViewport)).height;
+      await tap('nail-large-view');
+      expect(
+        tester.getSize(find.byType(PhotoViewport)).height,
+        greaterThan(normalHeight),
+      );
+      await tap('reset-photo-view');
+      await tester.tapAt(tester.getCenter(find.byType(PhotoViewport)));
+      await tester.pumpAndSettle();
+      expect(_scene(tester).selectedId, 0);
+      await tester.drag(key('nail-coat-amount'), const Offset(-28, 0));
+      await tester.pumpAndSettle();
+      expect(_scene(tester).coatAmounts.keys, [0]);
+      await tap('nail-large-contour');
+      final old = _scene(tester).nails.first.maskRgba;
+      await tester.drag(key('contour-point-2'), const Offset(30, 0));
+      await _until(
+        tester,
+        () => !_same(old, _scene(tester).nails.first.maskRgba),
+      );
+      await tap('nail-large-done');
+      expect(key('contour-point-2'), findsNothing);
+      expect(_same(old, _scene(tester).nails.first.maskRgba), isFalse);
+      expect(_scene(tester).coatAmounts.keys, [0]);
+      expect(tester.takeException(), isNull);
+      await _close(tester);
+    },
+  );
+
   for (final topic in NailPractice.values) {
     testWidgets('lesson opens the corresponding nail tool: ${topic.name}', (
       tester,
@@ -36,6 +413,16 @@ void main() {
       await _open(tester, library, practice: topic);
       if (topic == NailPractice.edges) {
         expect(find.text('补选'), findsOneWidget);
+      } else if (topic == NailPractice.pressOn) {
+        expect(find.byKey(const ValueKey('tip-kit-lagoon')), findsOneWidget);
+        expect(_scene(tester).styles.values.single, isA<PressOnStyle>());
+      } else if (topic == NailPractice.squareFrench) {
+        expect(
+          find.byKey(const ValueKey('polish-shape-square')),
+          findsOneWidget,
+        );
+        expect(_scene(tester).styles.values.single.id, 'french');
+        expect(_scene(tester).shapes.values.single, PolishShape.square);
       } else {
         expect(find.byKey(const ValueKey('nail-coat-amount')), findsOneWidget);
         expect(find.byKey(const ValueKey('light-direction')), findsOneWidget);
@@ -51,6 +438,7 @@ void main() {
   }
 
   test('Chinese colour and material fragments can be searched together', () {
+    expect(findNailStyles(NailStyle.all, '新款'), hasLength(60));
     final blue = findNailStyles(NailStyle.all, '蓝色猫眼');
     expect(blue.map((s) => s.name), contains('蓝宝石猫眼'));
     expect(blue, equals(findNailStyles(NailStyle.all, '蓝 猫眼')));
@@ -503,6 +891,189 @@ void main() {
     expect(confirm, findsOneWidget);
     await _close(tester);
   });
+
+  testWidgets('polish shapes follow each plan and leave the real edge intact', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 640);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    await _open(tester, library, twoNails: true, textScale: 1.3);
+    Future<void> tap(String name) =>
+        _tapVisible(tester, find.byKey(ValueKey(name)));
+    final originals = _scene(tester).nails;
+    final bounds = tester.getRect(find.byType(NailScene));
+    await tap('nail-tool-shape');
+    for (final shape in PolishShape.values) {
+      expect(find.text(shape.label), findsOneWidget);
+    }
+    await tap('polish-shape-square');
+    expect(_scene(tester).shapes, {
+      0: PolishShape.square,
+      1: PolishShape.square,
+    });
+    expect(find.text('拉长').hitTestable(), findsOneWidget);
+    expect(find.text('缩短').hitTestable(), findsOneWidget);
+    await tap('polish-length-plus');
+    expect(_scene(tester).shapeLengths, {0: .49, 1: .49});
+    await tester.tapAt(bounds.center);
+    await tester.pumpAndSettle();
+    await tap('polish-length-minus');
+    expect(_scene(tester).shapeLengths, {0: .44, 1: .49});
+    expect(_scene(tester).shapes.values.toSet(), {PolishShape.square});
+    await _tapVisible(tester, find.byTooltip('撤销'));
+    await _until(tester, () => _scene(tester).shapeLengths[0] == .49);
+    await _tapVisible(tester, find.byTooltip('重做'));
+    await _until(tester, () => _scene(tester).shapeLengths[0] == .44);
+    await _tapVisible(tester, find.text('整手'));
+    await tester.pumpAndSettle();
+    await tap('polish-length-plus');
+    expect(_scene(tester).shapeLengths, {0: .49, 1: .54});
+    await tap('polish-length-minus');
+    expect(_scene(tester).shapeLengths, {0: .44, 1: .49});
+    await tap('polish-shape-almond');
+    expect(_scene(tester).shapes, {
+      0: PolishShape.almond,
+      1: PolishShape.almond,
+    });
+    expect(tester.getRect(find.byType(NailScene)), bounds);
+    await tap('nail-plan-add');
+    await tester.tapAt(bounds.center);
+    await tester.pumpAndSettle();
+    await tap('polish-shape-ballerina');
+    expect(_scene(tester).shapes, {
+      0: PolishShape.ballerina,
+      1: PolishShape.almond,
+    });
+    await _tapVisible(tester, find.byTooltip('撤销'));
+    await _until(tester, () => _scene(tester).shapes[0] == PolishShape.almond);
+    await _tapVisible(tester, find.byTooltip('重做'));
+    await _until(
+      tester,
+      () => _scene(tester).shapes[0] == PolishShape.ballerina,
+    );
+    await tap('nail-tool-edges');
+    expect(_scene(tester).shapes[0], PolishShape.ballerina);
+    expect(_scene(tester).shapeLengths, {0: .44, 1: .49});
+    await tap('nail-tool-shape');
+    expect(_scene(tester).shapes[0], PolishShape.ballerina);
+    await tap('nail-plan-1');
+    expect(_scene(tester).shapes[0], PolishShape.almond);
+    await tap('nail-plan-2');
+    expect(_scene(tester).shapes[0], PolishShape.ballerina);
+    await tap('nail-tool-pressOn');
+    expect(find.byKey(const ValueKey('nail-tool-shape')), findsNothing);
+    expect(_scene(tester).shapes, isEmpty);
+    await tap('nail-tool-styles');
+    await tap('nail-tool-shape');
+    expect(_scene(tester).shapes[0], PolishShape.ballerina);
+    await tap('polish-shape-natural');
+    expect(_scene(tester).shapes, isEmpty);
+    expect(_scene(tester).nails, originals);
+    expect(tester.takeException(), isNull);
+    await _close(tester);
+  });
+
+  testWidgets('tip selection and profile survive refit, edge mode and undo', (
+    tester,
+  ) async {
+    final seed = _analysis().nails.first;
+    await _open(
+      tester,
+      library,
+      twoNails: true,
+      refit: (n) async => seed.copyWith(
+        center: n.center + const Offset(1, 1),
+        width: 24,
+        height: 39,
+        angle: .23,
+      ),
+    );
+    Future<void> tap(String name) =>
+        _tapVisible(tester, find.byKey(ValueKey(name)));
+    Future<void> pick(double x, double y) async {
+      final viewport = tester.getRect(find.byType(PhotoViewport));
+      final size = applyBoxFit(
+        BoxFit.contain,
+        const Size(64, 96),
+        viewport.size,
+      ).destination;
+      await tester.tapAt(
+        viewport.center +
+            Offset((x - 32) * size.width / 64, (y - 48) * size.height / 96),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    await tap('nail-tool-shape');
+    await tap('polish-shape-square');
+    final slider = tester.widget<Slider>(
+      find.byKey(const ValueKey('polish-length-slider')),
+    );
+    slider.onChangeStart!(slider.value);
+    for (final value in [.55, .69, .95]) {
+      slider.onChanged!(value);
+      await tester.pump();
+    }
+    slider.onChangeEnd!(.95);
+    expect(_scene(tester).shapeLengths, {0: .95, 1: .95});
+    await _tapVisible(tester, find.byTooltip('撤销'));
+    await _until(tester, () => _scene(tester).shapeLengths[0] == .44);
+    await _tapVisible(tester, find.byTooltip('重做'));
+    await _until(tester, () => _scene(tester).shapeLengths[0] == .95);
+    await pick(32, 16); // well outside the first measured mask
+    expect(_scene(tester).selectedId, 0);
+    await tap('nail-tool-edges');
+    await pick(53, 43); // second virtual tip
+    expect(_scene(tester).selectedId, 1);
+    await pick(32, 16);
+    expect(_scene(tester).selectedId, 0);
+    expect(find.byKey(const ValueKey('nail-adjust-甲面长度')), findsOneWidget);
+    expect(find.byKey(const ValueKey('polish-length-slider')), findsNothing);
+    double tipY() {
+      final scene = _scene(tester);
+      final n = scene.nails.first;
+      final profile = scene.renderer.profileFor(
+        n,
+        scene.shapes[0],
+        length: scene.shapeLengths[0],
+      )!;
+      return n.center.dy + (profile.bed.top - .5 - profile.growth) * n.height;
+    }
+
+    final before = tipY();
+    await tap('refit-nail');
+    await _until(tester, () => _scene(tester).nails.first.polishBed != null);
+    expect(_scene(tester).nails.first.maskWidth, greaterThan(seed.maskWidth));
+    expect(tipY(), closeTo(before, 1e-6));
+    expect(_scene(tester).shapes[0], PolishShape.square);
+    expect(_scene(tester).shapeLengths[0], .95);
+    await pick(53, 64);
+    expect(_scene(tester).selectedId, 1);
+    await tap('nail-tool-shape');
+    await tap('polish-length-minus');
+    expect(_scene(tester).shapeLengths, {0: .95, 1: .90});
+    expect(tester.takeException(), isNull);
+    await _close(tester);
+  });
+
+  testWidgets(
+    'an empty corner of a front mask does not intercept the nail under it',
+    (tester) async {
+      final photo = _analysis(twoNails: true);
+      final front = photo.nails.last.copyWith(center: const Offset(39.8, 61));
+      final center = photo.nails.first.center;
+      expect(front.contains(center), isTrue);
+      expect(front.covers(center), isFalse);
+      photo.nails[1] = front;
+      await _open(tester, library, analysis: photo);
+      await tester.tapAt(tester.getCenter(find.byType(PhotoViewport)));
+      await tester.pumpAndSettle();
+      expect(_scene(tester).selectedId, 0);
+      await _close(tester);
+    },
+  );
 
   testWidgets('coat slider updates whole hand and one nail, with undo', (
     tester,
@@ -1109,6 +1680,7 @@ Future<void> _open(
   NailPractice? practice,
   double textScale = 1,
   bool twoNails = false,
+  AnalysisResult? analysis,
   Map<int, NailEdgeReviewReason> edgeReview = const {},
   Future<String?> Function()? pickImage,
   Future<NailRegion> Function(NailRegion current)? refit,
@@ -1122,7 +1694,8 @@ Future<void> _open(
       child: child!,
     ),
     home: EditorPage(
-      analysis: _analysis(twoNails: twoNails, edgeReview: edgeReview),
+      analysis:
+          analysis ?? _analysis(twoNails: twoNails, edgeReview: edgeReview),
       practice: practice,
       library: library,
       diyImagePicker: pickImage,

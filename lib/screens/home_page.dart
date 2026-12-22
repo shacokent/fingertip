@@ -28,7 +28,7 @@ class HomePage extends StatefulWidget {
 }
 
 class _HomePageState extends State<HomePage> {
-  String _version = '0.26.0';
+  String _version = '0.30.0';
   bool _opening = false;
 
   @override
@@ -103,6 +103,7 @@ class _HomePageState extends State<HomePage> {
               ? NailHomePage(
                   path: path,
                   mirror: shot?.mirrored ?? false,
+                  preview: shot?.preview,
                   practice: nailPractice,
                 )
               : PhotoMakeupPage(initialPath: path, initialPart: makeupPart),
@@ -381,7 +382,7 @@ class _HomePageState extends State<HomePage> {
                             ),
                             const SizedBox(height: 4),
                             Text(
-                              nails ? '换款试戴 · 自由 DIY' : '实时试妆 · 妆造与美睫',
+                              nails ? '换款试戴 · 穿戴甲 · DIY' : '实时试妆 · 妆造与美睫',
                               style: TextStyle(fontSize: 12, color: accent),
                             ),
                           ],

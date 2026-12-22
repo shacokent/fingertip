@@ -1,7 +1,7 @@
 name: offline_nail_demo
 description: Offline nail and makeup try-on for Android and iOS.
 publish_to: none
-version: 0.26.0+43
+version: 0.30.0+53
 environment:
   sdk: '>=3.12.0 <4.0.0'
 dependencies:
@@ -20,6 +20,7 @@ dev_dependencies:
     sdk: flutter
   flutter_lints: 6.0.0
   camera_platform_interface: 2.15.0
+  image_picker_platform_interface: 2.11.2
 flutter:
   config:
     enable-swift-package-manager: false
@@ -36,6 +37,8 @@ flutter:
       platforms: [ios]
     - assets/models/MEDIAPIPE_NOTICE.txt
     - assets/models/nail_segmentation.onnx
+    - assets/models/mobile_sam_encoder.onnx
+    - assets/models/mobile_sam_decoder.onnx
     - assets/samples/hand.jpg
     - assets/samples/beauty_face.png
   shaders:

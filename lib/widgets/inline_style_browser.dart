@@ -23,7 +23,8 @@ enum NailTone {
   static NailTone of(NailStyle style) {
     final trim =
         style.category == NailCategory.french ||
-        style.category == NailCategory.fineFrench;
+        style.category == NailCategory.fineFrench ||
+        style.pattern == NailPattern.jeweledTip;
     final color = HSLColor.fromColor(trim ? style.accent : style.color);
     final h = color.hue;
     if (color.lightness < .17 ||
@@ -60,7 +61,17 @@ List<NailStyle> findNailStyles(Iterable<NailStyle> styles, String query) {
           style.category.label,
         if (style.pattern == NailPattern.velvet) '猫眼',
         if (style.pattern == NailPattern.shimmer) '闪粉 亮片',
-        if (style.pattern == NailPattern.catEye) '磁光',
+        if (NailCategory.salon.contains(style.category)) '新款 色卡',
+        if (style.pattern == NailPattern.catEye ||
+            style.pattern == NailPattern.glassCatEye)
+          '磁光',
+        if (style.pattern == NailPattern.diamondDust) '细闪 闪粉 亮片 莫桑钻',
+        if (style.pattern == NailPattern.pearlBow) '缎带 丝带',
+        if (style.pattern == NailPattern.jeweledTip) '水钻 法式边缘',
+        if (style.pattern == NailPattern.butterflyWing) '蝶翼',
+        if (style.pattern == NailPattern.roseGarden ||
+            style.pattern == NailPattern.pondFlower)
+          '花卉 手绘花',
       ],
       switch (NailTone.of(style)) {
         NailTone.neutral =>
@@ -126,9 +137,11 @@ class _InlineStyleBrowserState extends State<InlineStyleBrowser> {
   ];
   static final _orderedCategories = [
     NailCategory.classic,
+    ...NailCategory.salon,
     ..._seasonalCategories,
     for (final category in NailCategory.values)
       if (category != NailCategory.classic &&
+          !NailCategory.salon.contains(category) &&
           !_seasonalCategories.contains(category))
         category,
   ];

@@ -3,8 +3,13 @@ import 'dart:typed_data';
 import 'dart:ui';
 
 part 'nail_catalog.dart';
+part 'salon_color_styles.dart';
+part 'salon_painted_styles.dart';
+part 'salon_ribbon_styles.dart';
 
-enum NailPractice { edges, coat, catEye }
+enum NailArtwork { ribbon, painted }
+
+enum NailPractice { edges, coat, catEye, pressOn, squareFrench }
 
 // The numeric order is part of the fragment shader contract. Append new
 // patterns rather than reordering the original solid/french/ombre/shimmer.
@@ -49,10 +54,25 @@ enum NailPattern {
   porcelainBranch('瓷绘花枝'),
   frostedGlaze('冰霜珠光'),
   foilFlakes('不规则碎箔'),
-  crystalGems('切面小钻');
+  crystalGems('切面小钻'),
+  glassCatEye('玻璃猫眼'),
+  diamondDust('碎钻闪粉'),
+  pearlBow('珍珠蝴蝶结', NailArtwork.ribbon),
+  jeweledTip('镶钻法式', NailArtwork.ribbon),
+  kissPrint('唇印', NailArtwork.ribbon),
+  heartChain('爱心链', NailArtwork.ribbon),
+  starBlush('腮红星星', NailArtwork.ribbon),
+  laceDots('蕾丝波点', NailArtwork.ribbon),
+  roseGarden('水彩玫瑰', NailArtwork.painted),
+  butterflyWing('蝴蝶翅膀', NailArtwork.painted),
+  pastelPop('马卡龙', NailArtwork.painted),
+  pondFlower('花卉', NailArtwork.painted),
+  oceanPlume('流羽纹', NailArtwork.painted),
+  stainedGlass('彩窗几何', NailArtwork.painted);
 
-  const NailPattern(this.label);
+  const NailPattern(this.label, [this.artwork]);
   final String label;
+  final NailArtwork? artwork;
 }
 
 enum NailCategory {
@@ -73,7 +93,20 @@ enum NailCategory {
   winterPrints('秋冬纹样'),
   holidayArt('节日手绘'),
   orientalArt('国风手绘'),
-  frostJewels('霜光金饰');
+  frostJewels('霜光金饰'),
+  salonRibbon('甜心饰品'),
+  salonPaint('花漾手绘'),
+  salonMagnet('猫眼色卡'),
+  salonDiamond('碎钻色卡'),
+  salonGlaze('柔光釉彩');
+
+  static const salon = [
+    salonRibbon,
+    salonPaint,
+    salonMagnet,
+    salonDiamond,
+    salonGlaze,
+  ];
 
   const NailCategory(this.label);
   final String label;
@@ -137,6 +170,7 @@ class NailRegion {
     required this.height,
     required this.angle,
     required this.maskRgba,
+    this.polishBed,
     this.maskWidth = 64,
     this.maskHeight = 96,
     this.isManual = false,
@@ -149,6 +183,9 @@ class NailRegion {
   final double height;
   final double angle;
   final Uint8List maskRgba;
+  // Normalized pre-refit bed. Only the simulated tip uses this reference.
+  // The physical outline, editing handles and press-on fit use the new mask.
+  final Rect? polishBed;
   final int maskWidth;
   final int maskHeight;
   final bool isManual;
@@ -161,6 +198,7 @@ class NailRegion {
     double? angle,
     bool? enabled,
     Uint8List? maskRgba,
+    Rect? polishBed,
     int? maskWidth,
     int? maskHeight,
   }) => NailRegion(
@@ -171,6 +209,7 @@ class NailRegion {
     height: height ?? this.height,
     angle: angle ?? this.angle,
     maskRgba: maskRgba ?? this.maskRgba,
+    polishBed: polishBed ?? this.polishBed,
     maskWidth: maskWidth ?? this.maskWidth,
     maskHeight: maskHeight ?? this.maskHeight,
     isManual: isManual,
@@ -188,6 +227,16 @@ class NailRegion {
   bool contains(Offset point) {
     final p = toLocal(point);
     return p.dx.abs() <= width / 2 && p.dy.abs() <= height / 2;
+  }
+
+  /// Padded crops can overlap even when the visible nails do not.
+  bool covers(Offset point) {
+    if (width <= 0 || height <= 0) return false;
+    final p = toLocal(point);
+    final x = ((p.dx / width + .5) * maskWidth).floor();
+    final y = ((p.dy / height + .5) * maskHeight).floor();
+    if (x < 0 || y < 0 || x >= maskWidth || y >= maskHeight) return false;
+    return maskRgba[(y * maskWidth + x) * 4 + 3] >= 64;
   }
 
   factory NailRegion.manual(int id, Offset center, double imageWidth) {
@@ -222,6 +271,18 @@ class HandObservation {
   final List<Offset> points; // Normalized in the same canonical image.
   final String handedness;
   final List<double>? pointConfidences; // Available from Apple Vision.
+
+  /// Only the tip and its adjacent joint determine this search window.
+  bool reliableFinger(int tip, int joint) {
+    final scores = pointConfidences;
+    return points.length == 21 &&
+        points[tip].isFinite &&
+        points[joint].isFinite &&
+        (scores == null ||
+            (scores.length == 21 &&
+                scores[tip] >= .55 &&
+                scores[joint] >= .55));
+  }
 }
 
 /// Evidence for reviewing an accepted nail, not a confirmed segmentation error.

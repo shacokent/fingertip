@@ -15,6 +15,11 @@ uniform float uHasDesign;
 uniform float uHasWarp;
 uniform float uLightDirection;
 uniform float uCoatAmount;
+// Normalized original mask: shoulder center, width, plate top and bottom.
+uniform vec4 uShapeBed;
+// Extra length, shoulder depth, superellipse power and taper. Zero length
+// keeps the photographed mask and the catalog swatch path unchanged.
+uniform vec4 uShape;
 uniform sampler2D uPhoto;
 uniform sampler2D uMask;
 uniform sampler2D uDesign;
@@ -139,6 +144,47 @@ vec3 velvetMaterial(vec3 color, vec2 uv, vec3 normal, vec3 halfLight, float glos
   float reflection = field * (0.50 + facing * 0.16 + grain * 0.12);
   reflection *= 0.75 + 0.25 * gloss;
   return mix(color, uAccent, reflection);
+}
+
+// A translucent magnetic gel has a wide pool of reflected light over a
+// darker edge. The magnet fixes its curvature, the lamp moves the bright core.
+vec3 glassCatEyeMaterial(vec3 color, vec2 uv, vec3 normal, vec3 halfLight, float gloss) {
+  float angle = (uVariant - 0.5) * 2.35;
+  vec2 axis = vec2(cos(angle), sin(angle));
+  vec2 crossAxis = vec2(-axis.y, axis.x);
+  vec2 delta = uv - 0.5 - halfLight.xy * vec2(0.62, 0.54);
+  float x = dot(delta, axis);
+  float y = dot(delta, crossAxis) + x * x * 0.46;
+  vec2 d = vec2(x * 2.9, y * 6.8) * sqrt(uPatternScale);
+  float radius = dot(d, d);
+  float body = exp(-0.27 * radius);
+  float core = exp(-radius);
+  float grain = hash(floor(uv * vec2(86.0, 129.0) * uPatternScale) + uVariant * 12.1);
+  float shine = 0.66 + 0.34 * gloss;
+  float reflection = (0.34 * body + (0.28 + 0.27 * grain) * core) * shine;
+  vec3 gel = mix(color * 0.88, uAccent, reflection);
+  // A quieter second reflection on the opposite side gives the gel depth.
+  float distance = length(normal.xy + halfLight.xy * 0.54) - 0.56;
+  float rim = exp(-distance * distance * 220.0) * smoothstep(0.0, 0.12, -dot(normal.xy, halfLight.xy));
+  return mix(gel, mix(uAccent, vec3(1.0), 0.34), (rim * 0.27 + core * core * 0.13) * shine);
+}
+
+// Fine bright dust behind a sparse layer of individually tilted mirror chips.
+// Both layers are fixed to the gel. Changing the lamp only lights other facets.
+vec3 diamondDustMaterial(vec3 color, vec2 uv, vec3 normal, vec3 halfLight, float gloss) {
+  vec2 seed = vec2(uVariant * 17.0, uVariant * 29.0);
+  vec2 grains = floor(uv * vec2(77.0, 115.0) * uPatternScale);
+  float grain = hash(grains + seed);
+  float facing = max(dot(normal, halfLight), 0.0);
+  float bed = (grain - 0.5) * 0.18 + 0.17 * smoothstep(0.73, 0.99, grain);
+  float brightness = 0.58 + 0.42 * gloss;
+  color *= 1.0 + bed * (0.4 + facing * 0.6);
+  vec2 chips = flakeLayer(uv, vec2(18.0, 27.0) * uPatternScale, seed, normal, halfLight, 0.76);
+  vec2 dust = flakeLayer(uv, vec2(39.0, 58.0) * uPatternScale, seed + 31.4, normal, halfLight, 0.93);
+  float sparkle = (chips.y + dust.y * 0.85) * 1.65 * brightness;
+  float pigment = chips.x * 0.17 + dust.x * 0.23 + smoothstep(0.90, 1.0, grain) * 0.24 * facing;
+  color = mix(color, uAccent, clamp(pigment, 0.0, 0.64));
+  return mix(color, mix(uAccent, vec3(1.0), 0.7), min(1.0, sparkle));
 }
 
 float frenchTrim(vec2 uv) {
@@ -548,16 +594,69 @@ float plateLight(vec2 uv, vec2 photoUv, float fallback) {
 void main() {
   vec2 p = FlutterFragCoord().xy;
   vec2 uv = p / uSize;
-  float mask = texture(uMask, uv).a;
+  vec2 maskUv = uv;
+  vec2 warpUv = uv;
+  float mask = texture(uMask, maskUv).a;
+  float extension = 0.0;
+  float acrossTip = 0.5;
+  float tipWeight = 0.0;
+  if (uShape.x > 0.0) {
+    float bedHeight = uShapeBed.w - uShapeBed.z;
+    float y = maskUv.y - uShapeBed.z;
+    float x = maskUv.x - uShapeBed.x;
+    float joinY = uShape.y * bedHeight;
+    // The art spans the new length. Mask edits below the free edge still
+    // use the measured photo coordinates, including an asymmetric cuticle.
+    uv = vec2(x / uShapeBed.y + 0.5, (y + uShape.x) / (bedHeight + uShape.x));
+    warpUv.y = uShapeBed.z + uv.y * bedHeight;
+    if (maskUv.y < 0.0) mask = 0.0;
+    // Leave the antialias ramp on both sides of a rotated flat edge.
+    float endFeather = uShape.z == 0.0 ? 0.75 : 0.5;
+    float tipStart = -uShape.x - (uShape.z == 0.0 ? endFeather / uSize.y : 0.0);
+    if (y < joinY + 0.10 * bedHeight && y >= tipStart) {
+      float d = clamp((joinY - y) / (joinY + uShape.x), 0.0, 1.0);
+      float arc;
+      if (uShape.z == 0.0) {
+        // Match PolishShape.radiusAt. A flat distal edge stays at 90% of
+        // the shoulder width, even when the length is increased.
+        float corner = clamp((d - 0.95) * 20.0, 0.0, 1.0);
+        arc = 0.90 + 0.10 * sqrt(max(0.0, 1.0 - corner * corner));
+      } else {
+        arc = pow(max(0.0, 1.0 - pow(d, uShape.z)), 1.0 / uShape.z);
+      }
+      float radius = 0.5 * uShapeBed.y * arc * (1.0 - uShape.w * d * d);
+      float feather = 0.65 / uSize.x;
+      tipWeight = 1.0 - smoothstep(joinY * 0.60, joinY, y);
+      acrossTip = clamp(0.5 + x / max(2.0 * radius, feather), 0.0, 1.0);
+      // Tuck the virtual tip into the existing mask. Taking the union
+      // avoids exposing slivers of the real nail at square corners.
+      radius *= 1.0 - smoothstep(joinY, joinY + 0.10 * bedHeight, y);
+      float tip = 1.0 - smoothstep(radius - feather, radius + feather, abs(x));
+      tip *= smoothstep(-endFeather, endFeather, (y + uShape.x) * uSize.y);
+      // Blend the translucent undercoat gradually across the natural edge.
+      float start = 1.0 - smoothstep(0.0, 0.16 * bedHeight, y);
+      extension = max(start, 1.0 - mask) * min(1.0, tip * 8.0);
+      mask = max(mask, tip);
+    }
+  }
   if (mask <= 0.0) {
     fragColor = vec4(0.0);
     return;
   }
   // R/G address the curved artwork. B is measured from sidewall to
   // sidewall on this mask row, independent of the crop or art dimensions.
-  vec3 warp = uHasWarp > 0.5 ? texture(uWarp, uv).rgb : vec3(uv, uv.x);
+  vec3 warp = uHasWarp > 0.5 ? texture(uWarp, warpUv).rgb : vec3(uv, uv.x);
   vec2 surfaceUv = warp.rg;
-  vec2 plate = vec2(warp.b, warp.g);
+  if (tipWeight > 0.0 && uHasDesign > 0.5) {
+    // The tip can be wider than a row of the old nail. Reuse the canonical
+    // row endpoints, stretching the art across the actual new sidewalls.
+    float l = texture(uWarp, vec2(0.0, warpUv.y)).r;
+    float r = texture(uWarp, vec2(1.0, warpUv.y)).r;
+    float arch = acrossTip * 2.0 - 1.0;
+    float u = acrossTip + 0.085 * arch * (arch * arch - 1.0);
+    surfaceUv.x = mix(warp.r, mix(l, r, u), tipWeight);
+  }
+  vec2 plate = vec2(mix(warp.b, acrossTip, tipWeight), warp.g);
   vec2 edge = abs(plate * 2.0 - 1.0);
   vec2 local = p - uSize * 0.5;
   float c = cos(uAngle), s = sin(uAngle);
@@ -568,15 +667,18 @@ void main() {
   // Look for a local light strip at the scale of this nail. Shorten the
   // baseline near its edge to avoid borrowing contrast from adjacent skin.
   vec2 span = min(vec2(0.18, 0.10), (1.0 - edge) * 0.31);
-  span = min(span, min(uv, 1.0 - uv));
+  span = min(span, max(vec2(0.0), min(maskUv, 1.0 - maskUv)));
   vec2 sampleX = vec2(c, s) * span.x * uSize.x / uPhotoSize;
   vec2 sampleY = vec2(-s, c) * span.y * uSize.y / uPhotoSize;
   vec2 stepX = vec2(span.x, 0.0), stepY = vec2(0.0, span.y);
-  float left = plateLight(uv - stepX, photoUv - sampleX, luminance);
-  float right = plateLight(uv + stepX, photoUv + sampleX, luminance);
-  float top = plateLight(uv - stepY, photoUv - sampleY, luminance);
-  float bottom = plateLight(uv + stepY, photoUv + sampleY, luminance);
+  float left = plateLight(maskUv - stepX, photoUv - sampleX, luminance);
+  float right = plateLight(maskUv + stepX, photoUv + sampleX, luminance);
+  float top = plateLight(maskUv - stepY, photoUv - sampleY, luminance);
+  float bottom = plateLight(maskUv + stepY, photoUv + sampleY, luminance);
   float softLight = luminance * 0.40 + (left + right + top + bottom) * 0.15;
+  // No photo texture belongs to the portion beyond the fingertip.
+  softLight = mix(softLight, 0.72, extension);
+  luminance = mix(luminance, 0.72, extension);
   // Rolls into shadow at the cuticle and sides without fading the pigment
   // or tracing a uniform outline. Leave headroom for white and cream styles.
   vec2 edge2 = edge * edge;
@@ -591,6 +693,7 @@ void main() {
   float across = uv.x * 2.0 - 1.0;
   float arc = uv.x + 0.085 * across * (across * across - 1.0);
   vec2 patternUv = french ? surfaceUv : vec2(arc, uv.y);
+  if (french && uShape.x > 0.0) patternUv.x = clamp(arc, 0.0, 1.0);
   float trim = fineFrench ? frenchTrim(patternUv) : 0.0;
   vec3 baseColor = nailColor(patternUv, trim);
   float designCoverage = 1.0;
@@ -633,6 +736,10 @@ void main() {
   bool glitter = uHasDesign < 0.5 && uPattern > 2.5 && uPattern < 3.5;
   bool magnetic = uHasDesign < 0.5 && uPattern > 7.5 && uPattern < 8.5;
   bool velvet = uHasDesign < 0.5 && uPattern > 24.5 && uPattern < 25.5;
+  bool glassEye = uHasDesign < 0.5 && uPattern > 40.5 && uPattern < 41.5;
+  bool diamond = uHasDesign < 0.5 && uPattern > 41.5 && uPattern < 42.5;
+  if (glassEye) color = glassCatEyeMaterial(color, plate, normal, halfLight, gloss);
+  if (diamond) color = diamondDustMaterial(color, surfaceUv, normal, halfLight, gloss);
   if (velvet) color = velvetMaterial(color, uv, normal, halfLight, gloss);
   if (glitter) color = glitterMaterial(color, uv, normal, halfLight, gloss);
   if (magnetic) color = magneticMaterial(color, uv, normal, halfLight, gloss);
@@ -644,8 +751,8 @@ void main() {
   float neutral = min(original.r, min(original.g, original.b));
   float photoSpecular = smoothstep(0.57, 0.995, neutral)
       * smoothstep(0.012, 0.138, contrast) * (1.0 - smoothstep(0.69, 0.94, max(edge.x, edge.y)));
-  float coat = glitter ? 0.34 : (magnetic || velvet ? 0.27 : 1.0);
-  float reflected = mix(highlight * coat, 0.56 + 0.26 * coat, photoSpecular);
+  float coat = glitter || diamond ? 0.34 : (magnetic || velvet || glassEye ? 0.27 : 1.0);
+  float reflected = mix(highlight * coat, 0.56 + 0.26 * coat, photoSpecular * (1.0 - extension));
   color = mix(color, vec3(1.0, 0.98, 0.96), reflected * gloss);
   color = clamp(color, 0.0, 1.0);
   // Opaque polish fully covers the interior; jelly recipes retain translucency.
@@ -658,5 +765,8 @@ void main() {
   float polish = coverage * designCoverage;
   float layered = polish + extraCoat * polish * (1.0 - polish);
   float alpha = mask * layered * mix(0.32, 1.0, min(coatAmount, 1.0));
-  fragColor = vec4(color * alpha, alpha);
+  // A sheer color reveals a translucent ivory nail under the extension,
+  // not the desk or clothing behind the hand.
+  float under = (mask - alpha) * extension;
+  fragColor = vec4(color * alpha + vec3(0.95, 0.82, 0.78) * shading * under, alpha + under);
 }

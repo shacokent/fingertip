@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../models/nail_models.dart';
 import '../services/nail_renderer.dart';
 import '../services/nail_surface.dart';
+import '../services/salon_art.dart';
 
 /// A neutral sample nail rendered by the exact shader used on the photograph.
 class NailStyleSwatch extends StatefulWidget {
@@ -40,7 +41,7 @@ class _NailStyleSwatchState extends State<NailStyleSwatch> {
   @override
   void didUpdateWidget(covariant NailStyleSwatch oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.style.texturePath != widget.style.texturePath) _loadDesign();
+    if (oldWidget.style != widget.style) _loadDesign();
   }
 
   Future<void> _loadDesign() async {
@@ -49,7 +50,12 @@ class _NailStyleSwatchState extends State<NailStyleSwatch> {
     _design = null;
     _designError = false;
     final path = widget.style.texturePath;
-    if (path == null) return;
+    if (path == null) {
+      if (widget.style.pattern.artwork != null) {
+        _design = renderSalonArt(widget.style, scale: 2);
+      }
+      return;
+    }
     try {
       final image = await loadNailStyleTexture(path, maxDimension: 384);
       if (!mounted || generation != _designGeneration) {

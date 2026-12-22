@@ -1,7 +1,11 @@
 import 'package:flutter/material.dart';
 
 import '../models/app_guide.dart';
+import '../models/polish_shape.dart';
+import '../models/press_on.dart';
+import '../services/press_on_art.dart';
 import 'makeup_style_illustration.dart';
+import 'polish_shape_picker.dart';
 
 const _wine = Color(0xff873d52);
 const _rose = Color(0xffc95e73);
@@ -67,12 +71,64 @@ class GuideIllustration extends StatelessWidget {
         ],
       ),
       GuideTopic.nailStyles => (
-        _overlay(_nails([bare, _wine, bare]), _tap()),
-        [_pill('单指'), _nails(polish, width: 25), _label('点选款式')],
+        Column(
+          mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+          children: [
+            _path('款式', '甲型'),
+            SizedBox(
+              height: 82,
+              child: _overlay(
+                _row([
+                  for (final shape in const [
+                    PolishShape.natural,
+                    PolishShape.square,
+                    PolishShape.natural,
+                  ])
+                    CustomPaint(
+                      size: const Size(42, 80),
+                      painter: PolishShapePainter(shape),
+                    ),
+                ]),
+                Align(alignment: const Alignment(0, -.55), child: _tap()),
+              ),
+            ),
+          ],
+        ),
+        [
+          _row([_label('整手'), _pill('单指'), _label('延长')]),
+          _row([
+            _label('缩短'),
+            SizedBox(width: 54, child: _slider()),
+            _label('拉长'),
+          ]),
+          _rowCompact([
+            for (final shape in const [
+              PolishShape.natural,
+              PolishShape.square,
+              PolishShape.almond,
+              PolishShape.ballerina,
+            ])
+              Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  CustomPaint(
+                    size: const Size(22, 42),
+                    painter: PolishShapePainter(shape),
+                  ),
+                  _label(shape.label),
+                ],
+              ),
+          ]),
+        ],
       ),
       GuideTopic.nailEdges => (
         _overlay(_nails([_wine, bare, _wine]), _tap()),
-        [_label('甲缘'), _pill('补选', Icons.add), _label('点甲面中心')],
+        [
+          _path('款式', '甲缘'),
+          _label('补选', icon: Icons.add),
+          _row([_label('甲面长度'), SizedBox(width: 54, child: _slider())]),
+          _pill('重新贴合'),
+        ],
       ),
       GuideTopic.nailDetail => (
         _nails([_rose], width: 88, points: true),
@@ -85,15 +141,60 @@ class GuideIllustration extends StatelessWidget {
       GuideTopic.nailEffects => (
         _nails([const Color(0xffe6abb3), _rose, _wine], width: 43),
         [
-          _label('薄涂　　厚涂'),
-          _slider(),
-          _row([const Icon(Icons.wb_sunny_outlined), _label('灯光')]),
+          _path('款式', '效果'),
+          _row([
+            _label('薄涂'),
+            SizedBox(width: 54, child: _slider()),
+            _label('厚涂'),
+          ]),
+          _row([_label('光泽'), _label('灯光', icon: Icons.wb_sunny_outlined)]),
+        ],
+      ),
+      GuideTopic.pressOn => (
+        _pressOnFrame(),
+        [
+          _path('穿戴甲', '套系'),
+          _row([
+            _pill(TipHand.left.label),
+            _label(TipHand.right.label),
+            _label('高清'),
+          ]),
+          _row([_label('尺寸'), SizedBox(width: 85, child: _slider())]),
+          _rowCompact([
+            _pill('换片'),
+            const Icon(Icons.arrow_forward_rounded, size: 16),
+            _label('返回微调'),
+          ]),
+        ],
+      ),
+      GuideTopic.pressOnScan => (
+        const CustomPaint(size: Size(164, 144), painter: _ScanGuideCard()),
+        [
+          _path('穿戴甲', '套系'),
+          _pill('添加', Icons.add_a_photo_outlined),
+          _path('校准', '核对'),
+          _label('保存并试戴'),
+        ],
+      ),
+      GuideTopic.pressOnEffects => (
+        const CustomPaint(
+          size: Size(164, 144),
+          painter: _PressOnTrio(PressOnKit.lagoon),
+        ),
+        [
+          _path('穿戴甲', '效果'),
+          _row([_label('光泽'), SizedBox(width: 85, child: _slider())]),
+          _row([
+            _label('灯光'),
+            SizedBox(width: 60, child: _slider()),
+            const Icon(Icons.north_west_rounded),
+          ]),
         ],
       ),
       GuideTopic.nailSets => (
         _nails([_wine, _peach, _rose, _wine, _peach], width: 29),
         [
-          _label('套系'),
+          _path('款式', '套系'),
           _nails([_peach, _rose, _wine], width: 23),
           _pill('换个顺序', Icons.shuffle),
         ],
@@ -297,6 +398,12 @@ class GuideIllustration extends StatelessWidget {
   Widget _rowCompact(List<Widget> items) =>
       Row(mainAxisSize: MainAxisSize.min, spacing: 4, children: items);
 
+  Widget _path(String branch, String tool) => _rowCompact([
+    _label(branch),
+    const Icon(Icons.chevron_right_rounded, size: 18),
+    _pill(tool),
+  ]);
+
   Widget _pill(String text, [IconData? icon]) => DecoratedBox(
     decoration: BoxDecoration(
       color: _wine,
@@ -345,6 +452,37 @@ class GuideIllustration extends StatelessWidget {
   Widget _overlay(Widget base, Widget top) =>
       Stack(alignment: Alignment.center, children: [base, top]);
 
+  Widget _pressOnFrame() {
+    Widget handle(IconData icon) => CircleAvatar(
+      radius: 16,
+      backgroundColor: _wine,
+      child: Icon(icon, size: 21, color: Colors.white),
+    );
+    return Stack(
+      alignment: Alignment.center,
+      children: [
+        const CustomPaint(
+          size: Size(164, 144),
+          painter: _PressOnTrio(PressOnKit.butter),
+        ),
+        Container(
+          width: 64,
+          height: 108,
+          decoration: BoxDecoration(
+            border: Border.all(color: _wine, width: 1.6),
+            borderRadius: BorderRadius.circular(6),
+          ),
+        ),
+        Positioned(left: 34, bottom: 2, child: handle(Icons.open_with)),
+        Positioned(
+          right: 34,
+          top: 2,
+          child: handle(Icons.rotate_right_rounded),
+        ),
+      ],
+    );
+  }
+
   Widget _tap() => const Icon(
     Icons.touch_app_rounded,
     color: Colors.white,
@@ -391,6 +529,80 @@ class GuideIllustration extends StatelessWidget {
       painter: _Feature(_rose, lips: true, points: points),
     ),
   );
+}
+
+class _ScanGuideCard extends CustomPainter {
+  const _ScanGuideCard();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        const Rect.fromLTWH(6, 4, 152, 136),
+        const Radius.circular(14),
+      ),
+      Paint()..color = Colors.white,
+    );
+    for (var i = 0; i < 10; i++) {
+      final w = 22.0 - (i % 5) * 1.5;
+      final x = 26.0 + 28 * (i % 5);
+      final y = 44.0 + 58 * (i ~/ 5);
+      final tip = Size(w, w * 2.1);
+      canvas.save();
+      canvas.translate(x + w / 2, y + tip.height / 2);
+      canvas.scale(-1, -1);
+      paintPressOn(canvas, PressOnKit.duet, i % 5, tip);
+      canvas.restore();
+      if (i == 1 || i == 8) {
+        canvas.drawRRect(
+          RRect.fromRectAndRadius(
+            Rect.fromCenter(
+              center: Offset(x, y),
+              width: w + 6,
+              height: tip.height + 6,
+            ),
+            const Radius.circular(5),
+          ),
+          Paint()
+            ..style = PaintingStyle.stroke
+            ..color = _wine
+            ..strokeWidth = 1.3,
+        );
+        canvas.drawCircle(
+          Offset(x + w / 2 + 3, y - tip.height / 2 - 3),
+          3.4,
+          Paint()..color = const Color(0xffce7515),
+        );
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(_ScanGuideCard oldDelegate) => false;
+}
+
+class _PressOnTrio extends CustomPainter {
+  const _PressOnTrio(this.kit);
+
+  final PressOnKit kit;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    for (final (slot, x, width) in [
+      (2, 22.0, 36.0),
+      (3, 82.0, 50.0),
+      (4, 142.0, 36.0),
+    ]) {
+      final tip = Size(width, width * kit.aspect(slot));
+      canvas.save();
+      canvas.translate(x - width / 2, (size.height - tip.height) / 2);
+      paintPressOn(canvas, kit, slot, tip, shadow: true);
+      canvas.restore();
+    }
+  }
+
+  @override
+  bool shouldRepaint(_PressOnTrio old) => old.kit != kit;
 }
 
 class _RightHalf extends CustomClipper<Rect> {

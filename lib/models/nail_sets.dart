@@ -6,6 +6,37 @@ import 'nail_models.dart';
 /// Assign by the spread of the visible nails, without guessing finger names.
 enum NailSet {
   merlot('微醺玫瑰', 'wine', 'velvet_garnet', 'micro_burgundy'),
+  roseTea(
+    '玫瑰下午茶',
+    'salon_glaze_rose',
+    'salon_diamond_pink',
+    'painted_rose_blush',
+  ),
+  blueWing(
+    '海盐薄荷糖',
+    'salon_glaze_mint',
+    'salon_diamond_lagoon',
+    'painted_wing_mint',
+  ),
+  peachStar(
+    '蜜桃软糖',
+    'salon_glaze_blush',
+    'salon_glaze_sky',
+    'painted_star_peach',
+  ),
+  pond('初夏睡莲', 'salon_magnet_jade', 'salon_diamond_olive', 'painted_pond_jade'),
+  seaside(
+    '蓝瓷潮汐',
+    'salon_magnet_peacock',
+    'salon_magnet_silver',
+    'painted_plume_blue',
+  ),
+  iris(
+    '鸢尾夜窗',
+    'salon_magnet_violet',
+    'salon_diamond_plum',
+    'painted_glass_iris',
+  ),
   tea('山茶奶杏', 'nude_milktea', 'jewel_frost_opal', 'botanical_camellia'),
   porcelain('雨后青瓷', 'sage', 'sparkle_celadon', 'oriental_ink_green'),
   dusk('暮色星河', 'velvet_midnight', 'magnetic_silverriver', 'jewel_foil_silver'),

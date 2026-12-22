@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 
 import '../models/nail_models.dart';
 import '../services/nail_analysis.dart';
+import '../services/live_nail_detection.dart';
 import 'editor_page.dart';
 
 /// The picker and camera both land here. Keep a single route, so Back from
@@ -14,11 +15,13 @@ class NailHomePage extends StatefulWidget {
     super.key,
     required this.path,
     this.mirror = false,
+    this.preview,
     this.practice,
   });
 
   final String path;
   final bool mirror;
+  final LiveNailFrame? preview;
   final NailPractice? practice;
 
   @override
@@ -44,6 +47,7 @@ class _NailHomePageState extends State<NailHomePage> {
       final result = await _engine.analyze(
         bytes,
         mirror: widget.mirror,
+        preview: widget.preview,
         onStage: (stage) {
           if (mounted && stage != _stage) setState(() => _stage = stage);
         },

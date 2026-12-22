@@ -1,0 +1,6 @@
+MobileSAM by Chaoning Zhang, Dongshen Han, Yu Qiao, Jung Uk Kim, Sung-Ho Bae, Seungkyu Lee and Choong Seon Hong,
+https://github.com/ChaoningZhang/MobileSAM (revision f706ad9), under the Apache License 2.0.
+Based on Segment Anything by Meta AI (https://github.com/facebookresearch/segment-anything), under the Apache License 2.0.
+
+Changed: the image encoder and the prompt decoder were exported to ONNX (opset 17) with export_mobilesam.py.
+The weights are unchanged.

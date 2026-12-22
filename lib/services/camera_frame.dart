@@ -1,6 +1,8 @@
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:image/image.dart' as img;
+
 /// A camera-independent, isolate-sendable description of the sampled frame.
 enum CameraFrameFormat { yuv420, bgra8888 }
 
@@ -66,36 +68,72 @@ class PreparedCameraFrame {
 PreparedCameraFrame prepareCameraFrame(CameraFrameData frame) {
   _validate(frame);
   const edge = 128;
-  const channelSize = edge * edge;
+  const plane = edge * edge;
+  final tensor = Float32List(3 * plane);
+  _sample(frame, edge, edge, 4, (i, r, g, b) {
+    tensor[i] = r / 127.5 - 1;
+    tensor[plane + i] = g / 127.5 - 1;
+    tensor[2 * plane + i] = b / 127.5 - 1;
+  });
+  final rotate = frame.clockwiseQuarterTurns.isOdd;
+  return PreparedCameraFrame(
+    tensor: tensor,
+    width: rotate ? frame.height : frame.width,
+    height: rotate ? frame.width : frame.height,
+  );
+}
+
+/// Same orientation, range, chroma strides and mirror rule as the tensor.
+/// Only the small hand-locator input and a locked shutter frame need pixels.
+img.Image uprightCameraImage(CameraFrameData frame, {required int maxEdge}) {
+  _validate(frame);
+  final rotate = frame.clockwiseQuarterTurns.isOdd;
+  final ratio = math.min(1.0, maxEdge / math.max(frame.width, frame.height));
+  final w = math.max(
+    1,
+    ((rotate ? frame.height : frame.width) * ratio).round(),
+  );
+  final h = math.max(
+    1,
+    ((rotate ? frame.width : frame.height) * ratio).round(),
+  );
+  final bytes = Uint8List(w * h * 3);
+  _sample(frame, w, h, 1, (i, r, g, b) {
+    bytes[i * 3] = r.round();
+    bytes[i * 3 + 1] = g.round();
+    bytes[i * 3 + 2] = b.round();
+  });
+  return img.Image.fromBytes(width: w, height: h, bytes: bytes.buffer);
+}
+
+void _sample(
+  CameraFrameData frame,
+  int width,
+  int height,
+  int maxSamples,
+  void Function(int, double, double, double) emit,
+) {
   final turns = frame.clockwiseQuarterTurns;
   final uprightWidth = turns.isOdd ? frame.height : frame.width;
   final uprightHeight = turns.isOdd ? frame.width : frame.height;
-  final samplesX = (uprightWidth / edge).ceil().clamp(1, 4);
-  final samplesY = (uprightHeight / edge).ceil().clamp(1, 4);
-  final divisor = samplesX * samplesY * 127.5;
-  final tensor = Float32List(3 * channelSize);
-  final xSamples = List<int>.generate(edge * samplesX, (index) {
-    final column = index ~/ samplesX;
-    final subpixel = index % samplesX;
-    return math.min(
-      uprightWidth - 1,
-      ((column + (subpixel + .5) / samplesX) * uprightWidth / edge).floor(),
-    );
-  });
-  final ySamples = List<int>.generate(edge * samplesY, (index) {
-    final row = index ~/ samplesY;
-    final subpixel = index % samplesY;
-    return math.min(
-      uprightHeight - 1,
-      ((row + (subpixel + .5) / samplesY) * uprightHeight / edge).floor(),
-    );
-  });
+  final samplesX = (uprightWidth / width).ceil().clamp(1, maxSamples);
+  final samplesY = (uprightHeight / height).ceil().clamp(1, maxSamples);
+  final divisor = samplesX * samplesY;
+  List<int> coordinates(int count, int samples, int extent) => List.generate(
+    count * samples,
+    (index) => math.min(
+      extent - 1,
+      ((index + .5) * extent / (count * samples)).floor(),
+    ),
+  );
+  final xSamples = coordinates(width, samplesX, uprightWidth);
+  final ySamples = coordinates(height, samplesY, uprightHeight);
   final first = frame.planes[0];
   final isBgra = frame.format == CameraFrameFormat.bgra8888;
   final uPlane = isBgra ? null : frame.planes[1];
   final vPlane = isBgra ? null : frame.planes[2];
-  for (var y = 0; y < edge; y++) {
-    for (var x = 0; x < edge; x++) {
+  for (var y = 0; y < height; y++) {
+    for (var x = 0; x < width; x++) {
       var red = 0.0, green = 0.0, blue = 0.0;
       for (var sy = 0; sy < samplesY; sy++) {
         final uprightY = ySamples[y * samplesY + sy];
@@ -146,17 +184,9 @@ PreparedCameraFrame prepareCameraFrame(CameraFrameData frame) {
           }
         }
       }
-      final index = y * edge + x;
-      tensor[index] = red / divisor - 1;
-      tensor[channelSize + index] = green / divisor - 1;
-      tensor[2 * channelSize + index] = blue / divisor - 1;
+      emit(y * width + x, red / divisor, green / divisor, blue / divisor);
     }
   }
-  return PreparedCameraFrame(
-    tensor: tensor,
-    width: uprightWidth,
-    height: uprightHeight,
-  );
 }
 
 void _validate(CameraFrameData frame) {

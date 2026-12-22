@@ -252,6 +252,33 @@ void main() {
     },
   );
 
+  testWidgets(
+    'search distinguishes changing a nail shape from filtering ready-made tips',
+    (tester) async {
+      screen(tester, scale: 1.5);
+      await tester.pumpWidget(const MaterialApp(home: UsageGuidePage()));
+      final search = find.byKey(const ValueKey('guide-search'));
+      await tester.enterText(search, '甲片型 芭蕾');
+      await tester.pumpAndSettle();
+      expect(find.text(GuideTopic.nailStyles.title), findsOneWidget);
+      expect(find.text(GuideTopic.pressOn.title), findsNothing);
+      await tester.enterText(search, '甲型 左手 右手');
+      await tester.pumpAndSettle();
+      expect(find.text(GuideTopic.nailStyles.title), findsNothing);
+      final article = find.text(GuideTopic.pressOn.title);
+      await tester.ensureVisible(article);
+      await tester.tap(article);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('保存高清单片'), findsOneWidget);
+      final next = find.byKey(const ValueKey('guide-next'));
+      await tester.ensureVisible(next);
+      await tester.tap(next);
+      await tester.pumpAndSettle();
+      expect(find.text(GuideTopic.pressOnEffects.title), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets('covered routes do not consume a tip, large text still fits', (
     tester,
   ) async {

@@ -13,7 +13,7 @@ void main() {
         500,
       ).copyWith(enabled: i != 10),
     );
-    expect(NailSet.values, hasLength(12));
+    expect(NailSet.values, hasLength(18));
     for (final set in NailSet.values) {
       expect(set.palette.toSet(), hasLength(3));
       for (var count = 0; count <= nails.length; count++) {

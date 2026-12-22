@@ -6,14 +6,15 @@ import 'package:image/image.dart' as img;
 
 import '../models/nail_models.dart';
 import 'probability_contour.dart';
+import 'nail_fingertip_proposals.dart';
 import 'segmentation_geometry.dart';
 
 const _resolution = 128;
 const _fingers = ['拇指', '食指', '中指', '无名指', '小指'];
 
-/// Rechecks uncovered fingertips in the original-resolution photo. A hand
-/// landmark only selects a search window: two local segmentations must agree
-/// before a new nail can be returned. Existing masks are left untouched.
+/// Photo recovery requires two local segmentations to agree. For live frames
+/// a single unambiguous high-confidence mask backed by a native fingertip
+/// may be shown early. Landmarks on their own never produce a nail.
 Future<List<NailRegion>> recoverPhotoNails({
   required Uint8List pngBytes,
   required int imageWidth,
@@ -21,23 +22,32 @@ Future<List<NailRegion>> recoverPhotoNails({
   required List<NailRegion> nails,
   required List<HandObservation> hands,
   required Future<List<double>> Function(Float32List) predictCrop,
+  Future<List<double>> Function(Float32List, int)? previewView,
+  bool fastPreview = false,
+  List<TipProposal> proposals = const [],
   void Function(String)? onStage,
 }) async {
   if (imageWidth <= 0 ||
       imageHeight <= 0 ||
-      hands.isEmpty ||
+      (hands.isEmpty && proposals.isEmpty) ||
       nails.length >= 12) {
     return nails;
   }
   final photoSize = Size(imageWidth.toDouble(), imageHeight.toDouble());
-  final targets = _targets(hands, photoSize)
-      .where((target) => !nails.any((nail) => _coveredTarget(nail, target)))
-      .toList();
+  final live = previewView != null;
+  final targets =
+      [
+            ..._targets(hands, photoSize),
+            for (final p in proposals) _Target(p.tip, p.down, p.length, '局部甲面'),
+          ]
+          .where((target) => !nails.any((nail) => _coveredTarget(nail, target)))
+          .toList();
   if (targets.isEmpty) return nails;
   final windows = await compute(_prepareWindows, (
     bytes: pngBytes,
     photoSize: photoSize,
     targets: targets,
+    live: live,
   ));
   if (windows.isEmpty) return nails;
 
@@ -48,16 +58,33 @@ Future<List<NailRegion>> recoverPhotoNails({
     final target = targets[index];
     final candidates = <_Candidate>[];
     onStage?.call('复查指尖 ${index + 1}/${targets.length}');
-    for (final window in windows[index]) {
+    for (final (viewIndex, window) in windows[index].indexed) {
       try {
-        final prediction = await predictCrop(window.tensor);
+        final prediction = previewView == null
+            ? await predictCrop(window.tensor)
+            : await previewView(window.tensor, viewIndex.isOdd ? 2 : 0);
         final current = await compute(_searchWindow, (
           crop: window.crop,
           target: target,
           image: photoSize,
           p: prediction,
         ));
-        final matching = _agreedCandidate(current, candidates, output, target);
+        final confident =
+            fastPreview &&
+            hands.isNotEmpty &&
+            proposals.isEmpty &&
+            viewIndex == 0 &&
+            current.length == 1 &&
+            current.single.mean >= .78 &&
+            current.single.score >= .71 &&
+            (current.single.center - target.aim).distance <
+                target.length * .36 &&
+            current.single.area > target.length * target.length * .12 &&
+            current.single.area < target.length * target.length * .88 &&
+            !_duplicates(current.single, output);
+        final matching = confident
+            ? current.single
+            : _agreedCandidate(current, candidates, output, target);
         if (matching != null) {
           final label = output.any((nail) => nail.label == target.label)
               ? '甲面 ${nextId + 1}'
@@ -100,7 +127,6 @@ Iterable<_Target> _targets(List<HandObservation> hands, Size photo) sync* {
   final bounds = Offset.zero & photo;
   for (var hi = 0; hi < valid.length; hi++) {
     final hand = valid[hi];
-    final confidences = hand.pointConfidences;
     Offset pixel(int i) => Offset(
       hand.points[i].dx * photo.width,
       hand.points[i].dy * photo.height,
@@ -109,12 +135,7 @@ Iterable<_Target> _targets(List<HandObservation> hands, Size photo) sync* {
       final tipIndex = 4 + finger * 4, jointIndex = tipIndex - 1;
       // Vision estimates hidden points too. Use its confidence when supplied;
       // MediaPipe does not expose confidence on each individual joint.
-      if (confidences != null &&
-          (confidences.length != 21 ||
-              !(confidences[tipIndex] >= .55 &&
-                  confidences[jointIndex] >= .55))) {
-        continue;
-      }
+      if (!hand.reliableFinger(tipIndex, jointIndex)) continue;
       final tip = pixel(tipIndex);
       final vector = pixel(jointIndex) - tip;
       final length = vector.distance;
@@ -173,7 +194,7 @@ class _Crop {
 typedef _Window = ({_Crop crop, Float32List tensor});
 
 List<List<_Window>> _prepareWindows(
-  ({Uint8List bytes, Size photoSize, List<_Target> targets}) input,
+  ({Uint8List bytes, Size photoSize, List<_Target> targets, bool live}) input,
 ) {
   final photo = img.decodeImage(input.bytes);
   if (photo == null ||
@@ -182,17 +203,19 @@ List<List<_Window>> _prepareWindows(
     return const [];
   }
   const plane = _resolution * _resolution;
+  final rgb = input.live ? photo.getBytes(order: img.ChannelOrder.rgb) : null;
   return [
     for (final target in input.targets)
       [
-        for (final (factor, rotate) in const [
-          (2.6, true),
-          (2.6, false),
-          (3.8, true),
-          (3.8, false),
-        ])
+        // A short natural nail is easy to lose in a 128px full-frame
+        // prediction. Recheck it at independent scales, not a softer global
+        // threshold. Each live scale costs one pass instead of an ensemble.
+        for (final (factor, rotate)
+            in input.live
+                ? const [(1.85, false), (2.55, false), (3.35, false)]
+                : const [(2.6, true), (2.6, false), (3.8, true), (3.8, false)])
           if (!rotate || target.down.dy.abs() < .95)
-            _buildWindow(photo, target, factor, rotate, plane),
+            _buildWindow(photo, target, factor, rotate, plane, rgb),
       ],
   ];
 }
@@ -203,6 +226,7 @@ _Window _buildWindow(
   double factor,
   bool rotate,
   int plane,
+  Uint8List? rgb,
 ) {
   final crop = _Crop(
     target.aim,
@@ -212,6 +236,34 @@ _Window _buildWindow(
         .toDouble(),
   );
   final tensor = Float32List(plane * 3);
+  if (rgb != null && !rotate) {
+    // Axis-aligned tip windows can sample the same RGB buffer directly.
+    // Avoid allocating interpolated Pixel objects for every model input.
+    final xs = List.generate(
+      _resolution,
+      (x) => (crop.center.dx + (x + .5 - _resolution / 2) * crop.step - .5)
+          .clamp(0.0, photo.width - 1.0),
+    );
+    for (int y = 0; y < _resolution; y++) {
+      final sy = (crop.center.dy + (y + .5 - _resolution / 2) * crop.step - .5)
+          .clamp(0.0, photo.height - 1.0);
+      final row = sy.floor(), dy = sy - row;
+      final next = math.min(row + 1, photo.height - 1);
+      for (int x = 0; x < _resolution; x++) {
+        final sx = xs[x], col = sx.floor(), dx = sx - col;
+        final a = (row * photo.width + col) * 3,
+            b = (next * photo.width + col) * 3;
+        final step = col + 1 < photo.width ? 3 : 0;
+        for (int i = 0; i < 3; i++) {
+          final top = rgb[a + i] * (1 - dx) + rgb[a + i + step] * dx;
+          final bottom = rgb[b + i] * (1 - dx) + rgb[b + i + step] * dx;
+          tensor[i * plane + y * _resolution + x] =
+              (top * (1 - dy) + bottom * dy) / 127.5 - 1;
+        }
+      }
+    }
+    return (crop: crop, tensor: tensor);
+  }
   for (var y = 0; y < _resolution; y++) {
     for (var x = 0; x < _resolution; x++) {
       final location = crop.imagePoint(x + .5, y + .5);

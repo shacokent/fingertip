@@ -44,6 +44,19 @@ const _nails = [
     ('斜放磁棒', '趁甲油还湿，把磁棒的长方形一端斜放在甲面正上方，悬空停稳。停留时间按产品说明掌握。'),
     ('换个方向比较', '移开磁棒，看看亮带两侧的深浅。第二片刷好后横放磁棒。把两片并排，比较光带方向。'),
   ], nail: NailPractice.catEye),
+  _Lesson('穿戴甲', '从左到右是短圆、椭圆和杏仁。试着把甲片的白线和手指上的深色线对齐，看看两侧是否还露出真甲。', [
+    (
+      '左右手分开配片',
+      '在浅色底卡上分两排，上排左手、下排右手。甲尖朝下，每排从拇指排到小指，甲片间留一点空隙。核对花纹和钻饰的位置，左右同一指也要分别试尺寸。',
+    ),
+    ('看甲尖选甲型', '喜欢短而圆润的甲尖可试短圆，想稍长些可试椭圆，喜欢两侧逐渐收窄可试杏仁。先不粘，逐片比在真甲上。'),
+    ('对中线，再看两侧', '把甲片根部的弧线对准甲根，甲尖顺着手指中线。两侧刚好盖住真甲，不压到皮肤。露出一边时先摆正，两边都露出就换宽一号。'),
+  ], nail: NailPractice.pressOn),
+  _Lesson('平头法式', '在平头练习甲片上画白边。先看三点的位置，再看弧线怎样把它们连起来。', [
+    ('对齐平头', '选一片两侧平行、前端平直的练习甲片，薄刷裸粉色甲油。底色干透后，让甲尖朝上。'),
+    ('先定三个点', '用细笔蘸少量白色甲油。先在甲尖中央偏下点一下，再在两侧各点一下。两侧等高，比中点更靠近甲根。'),
+    ('连线再填白', '从左右两点分别向中点画圆滑的弧线，再把弧线与平直甲尖之间薄薄填白。正对甲片，比较左右两角是否对称。'),
+  ], nail: NailPractice.squareFrench),
 ];
 
 const _makeup = [
@@ -65,7 +78,13 @@ const _makeup = [
 ];
 
 enum _Course {
-  nails('美甲教学', '练习运笔、叠色和磁棒用法', Color(0xFFF9EDEF), Color(0xFF803E50), _nails),
+  nails(
+    '美甲教学',
+    '练习涂色、法式、猫眼和穿戴甲配片',
+    Color(0xFFF9EDEF),
+    Color(0xFF803E50),
+    _nails,
+  ),
   makeup('彩妆教学', '掌握落点和晕染层次', Color(0xFFFBF0E6), Color(0xFF80503B), _makeup),
   lashes('美睫教学', '嫁接图解', Color(0xFFF0ECF5), Color(0xFF68517D), []);
 
@@ -116,7 +135,7 @@ class TutorialPage extends StatelessWidget {
                 const Padding(
                   padding: EdgeInsets.fromLTRB(4, 0, 4, 16),
                   child: Text(
-                    '跟着图解练习涂甲、上妆和美睫手法。想查应用操作，请看首页的「使用说明」。',
+                    '跟着图解练习涂甲、配片、上妆和美睫手法。想查应用操作，请看首页的「使用说明」。',
                     style: TextStyle(
                       fontSize: 14,
                       color: Color(0xFF604F55),
@@ -367,8 +386,8 @@ class _CoursePage extends StatelessWidget {
                       ),
                     ),
                     const SizedBox(height: 8),
-                    if (nails)
-                      NailLessonDemo(lesson: i)
+                    if (lesson.nail case final practice?)
+                      NailLessonDemo(lesson: practice)
                     else
                       MakeupLessonDemo(lesson: i),
                   ],

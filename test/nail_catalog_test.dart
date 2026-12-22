@@ -29,11 +29,11 @@ const _seasonalPatterns = {
 
 void main() {
   test(
-    'catalogue supplies 240 distinct recipes across original and seasonal categories',
+    'catalogue supplies 300 distinct recipes across original and seasonal categories',
     () {
       final styles = NailStyle.all;
-      expect(styles, hasLength(240));
-      expect(NailCategory.values, hasLength(18));
+      expect(styles, hasLength(300));
+      expect(NailCategory.values, hasLength(23));
       expect(styles.map((style) => style.id).toSet(), hasLength(styles.length));
       expect(
         styles.map((style) => style.name).toSet(),
@@ -44,7 +44,13 @@ void main() {
         final seasonalPatterns = _seasonalPatterns[category];
         expect(
           group,
-          hasLength(seasonalPatterns == null ? 15 : 10),
+          hasLength(
+            NailCategory.salon.contains(category)
+                ? 12
+                : seasonalPatterns == null
+                ? 15
+                : 10,
+          ),
           reason: category.label,
         );
         if (seasonalPatterns != null) {
@@ -97,7 +103,8 @@ void main() {
       if (style.category == NailCategory.jelly) {
         expect(style.coverage, inInclusiveRange(.5, .8));
         expect(style.pattern, NailPattern.jelly);
-      } else if (_seasonalPatterns.containsKey(style.category)) {
+      } else if (_seasonalPatterns.containsKey(style.category) ||
+          NailCategory.salon.contains(style.category)) {
         expect(style.coverage, inInclusiveRange(.54, .98));
       } else {
         expect(style.coverage, .98);

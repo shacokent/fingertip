@@ -134,6 +134,7 @@ List<NailRegion> _recover(
   for (final hand in input.hands.take(2)) {
     if (hand.points.length != 21) continue;
     for (var i = 0; i < _tipIndices.length; i++) {
+      if (!hand.reliableFinger(_tipIndices[i], _tipJoints[i])) continue;
       final tip = hand.points[_tipIndices[i]];
       final joint = hand.points[_tipJoints[i]];
       final p = Offset(tip.dx * input.width, tip.dy * input.height);

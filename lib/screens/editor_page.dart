@@ -10,9 +10,16 @@ import '../widgets/practice_spotlight.dart';
 import '../services/guide_preferences.dart';
 import '../models/nail_models.dart';
 import '../models/nail_sets.dart';
+import '../models/polish_shape.dart';
+import '../models/press_on.dart';
+import '../models/press_on_card.dart';
+import '../widgets/press_on_browser.dart';
+import '../widgets/press_on_frame.dart';
 import '../widgets/nail_set_browser.dart';
+import '../widgets/polish_shape_picker.dart';
 import '../models/diy_models.dart';
 import '../services/diy_library.dart';
+import '../services/scanned_kit_library.dart';
 import '../services/local_works.dart';
 import '../services/nail_favorites.dart';
 import '../services/nail_mask_edit.dart';
@@ -24,6 +31,7 @@ import '../widgets/nail_exit_dialog.dart';
 import '../widgets/nail_comparison.dart';
 import '../widgets/photo_viewport.dart';
 import 'diy_studio_page.dart';
+import 'card_scan_page.dart';
 
 class EditorPage extends StatefulWidget {
   const EditorPage({
@@ -31,6 +39,7 @@ class EditorPage extends StatefulWidget {
     required this.analysis,
     this.practice,
     this.library,
+    this.kitLibrary = const ScannedKitLibrary(),
     this.favorites,
     this.diyImagePicker,
     this.refitNail,
@@ -38,6 +47,7 @@ class EditorPage extends StatefulWidget {
   final AnalysisResult analysis;
   final NailPractice? practice;
   final DiyLibrary? library;
+  final ScannedKitLibrary kitLibrary;
   final NailFavorites? favorites;
   final Future<String?> Function()? diyImagePicker;
   final Future<NailRegion> Function(NailRegion current)? refitNail;
@@ -48,6 +58,7 @@ class EditorPage extends StatefulWidget {
 class _TryOnLook {
   const _TryOnLook({
     required this.styles,
+    this.shapes = const PolishShapes(),
     required this.coatAmounts,
     required this.handCoatAmount,
     required this.gloss,
@@ -56,23 +67,37 @@ class _TryOnLook {
   });
 
   final Map<int, NailStyle> styles;
+  final PolishShapes shapes;
   final Map<int, double> coatAmounts;
   final double handCoatAmount;
   final double gloss;
   final double lightDirection;
   final NailStyle currentStyle;
 
+  bool get pressOn => currentStyle is PressOnStyle;
+
+  NailStyle styleFor(int id) {
+    final fallback = currentStyle;
+    return styles[id] ??
+        (fallback is PressOnStyle ? fallback.resetFit() : fallback);
+  }
+
   // Switching scope changes currentStyle, but it doesn't change the photo.
   bool sameFinish(_TryOnLook other, List<NailRegion> nails) =>
+      pressOn == other.pressOn &&
       gloss == other.gloss &&
       lightDirection == other.lightDirection &&
       nails.where((n) => n.enabled).every((n) {
-        final a = styles[n.id] ?? currentStyle;
-        final b = other.styles[n.id] ?? other.currentStyle;
-        return a.id == b.id &&
-            a.texturePath == b.texturePath &&
-            (coatAmounts[n.id] ?? handCoatAmount) ==
-                (other.coatAmounts[n.id] ?? other.handCoatAmount);
+        final a = styleFor(n.id);
+        final b = other.styleFor(n.id);
+        if (a.id != b.id || a.texturePath != b.texturePath) return false;
+        if (a is PressOnStyle) return b is PressOnStyle && a.samePlacement(b);
+        if (shapes[n.id] != other.shapes[n.id] ||
+            shapes.lengthOf(n.id) != other.shapes.lengthOf(n.id)) {
+          return false;
+        }
+        return (coatAmounts[n.id] ?? handCoatAmount) ==
+            (other.coatAmounts[n.id] ?? other.handCoatAmount);
       });
 
   _TryOnLook replaceStyle(String id, NailStyle replacement) => _TryOnLook(
@@ -80,6 +105,7 @@ class _TryOnLook {
       for (final entry in styles.entries)
         entry.key: entry.value.id == id ? replacement : entry.value,
     },
+    shapes: shapes,
     coatAmounts: coatAmounts,
     handCoatAmount: handCoatAmount,
     gloss: gloss,
@@ -88,11 +114,13 @@ class _TryOnLook {
   );
 }
 
-typedef _TryOnPlan = ({String name, _TryOnLook look});
+/// Each plan exports its visible look. Keep the other editor's choices in
+/// the plan too, so a round trip never mixes coatings with finished tips.
+typedef _TryOnPlan = ({String name, _TryOnLook look, _TryOnLook? other});
 
 enum _ExportChoice { current, pending, share }
 
-enum _EditorTool { styles, sets, finish, edges }
+enum _EditorTool { styles, sets, shape, finish, edges }
 
 enum _FitCue { turn, refit, manual, finish }
 
@@ -116,6 +144,7 @@ class _EditorPageState extends State<EditorPage> {
   NailRenderer? _renderer;
   late List<NailRegion> _nails;
   Map<int, NailStyle> _styles = {};
+  PolishShapes _shapes = const PolishShapes();
   Map<int, double> _coatAmounts = {};
   final _history = <_Snapshot>[];
   final _redo = <_Snapshot>[];
@@ -127,7 +156,11 @@ class _EditorPageState extends State<EditorPage> {
   int _activePlanId = 1, _nextPlanId = 2;
   Set<int> _confirmedEdges = {};
   late final DiyLibrary _library;
-  final _photoTransform = TransformationController();
+  final _normalTransform = TransformationController();
+  final _largeTransform = TransformationController();
+  bool _large = false, _largeEdges = false;
+  TransformationController get _photoTransform =>
+      _large ? _largeTransform : _normalTransform;
   final _toolsScroll = ScrollController();
   final _edgeTab = GlobalKey(), _fitImage = GlobalKey(), _addNail = GlobalKey();
   final _turnSlider = GlobalKey(), _refitButton = GlobalKey();
@@ -142,6 +175,15 @@ class _EditorPageState extends State<EditorPage> {
   int? _originalPreviewPointer;
   int _nextId = 100;
   _EditorTool _tool = _EditorTool.styles;
+  PressOnKit? _browsing;
+  List<PressOnKit> _scanned = const [];
+  Future<void>? _scannedLoad;
+  bool get _wearing => _currentStyle is PressOnStyle;
+  bool get _swapping =>
+      _wearing &&
+      _tool == _EditorTool.sets &&
+      _selected != null &&
+      _browsing != null;
   bool _all = true,
       _adding = false,
       _saving = false,
@@ -159,6 +201,8 @@ class _EditorPageState extends State<EditorPage> {
   double _handCoatAmount = defaultNailCoatAmount;
   (bool, int?)? _coatGestureScope;
   bool _coatUndoRecorded = false;
+  (int, bool, int?)? _lengthScope;
+  bool _lengthUndoRecorded = false;
   double _gloss = .65;
   double _lightDirection = defaultNailLightDirection;
   String? _loadError;
@@ -169,6 +213,14 @@ class _EditorPageState extends State<EditorPage> {
   bool get _planBlocked => _saveBlocked || _adding;
   bool get _adjust => _tool == _EditorTool.edges;
   bool get _original => _originalPreviewPointer != null;
+  bool get _editingTip =>
+      (_large || (_wearing && _tool == _EditorTool.sets)) &&
+      !_comparing &&
+      !_original &&
+      _selectedNail?.enabled == true &&
+      _pressOn(_selected) != null;
+  bool get _showContour =>
+      !_wearing && (_large ? _largeEdges : _adjust && _refine);
 
   NailRegion? get _selectedNail =>
       _nails.where((n) => n.id == _selected).firstOrNull;
@@ -181,7 +233,8 @@ class _EditorPageState extends State<EditorPage> {
   double get _activeCoatAmount =>
       _all ? _handCoatAmount : (_coatAmounts[_selected] ?? _handCoatAmount);
 
-  bool get _canChangeCoatAmount =>
+  bool get _canEditPolishScope =>
+      !_wearing &&
       _renderer != null &&
       !_editingLocked &&
       !_fitting &&
@@ -202,11 +255,25 @@ class _EditorPageState extends State<EditorPage> {
         _currentStyle = NailStyle.all.firstWhere(
           (s) => s.pattern == NailPattern.catEye,
         );
+      } else if (practice == NailPractice.squareFrench) {
+        _currentStyle = NailStyle.byId('french')!;
+        _shapes = const PolishShapes(PolishShape.square);
+        if (_tool != _EditorTool.edges) _tool = _EditorTool.shape;
       }
     }
     _styles = {for (final nail in _nails) nail.id: _currentStyle};
-    _initialLook = _captureLook();
-    _plans = {1: (name: '方案 1', look: _initialLook)};
+    final startWithTips =
+        widget.practice == NailPractice.pressOn && _nails.any((n) => n.enabled);
+    final initialPolish = _captureLook();
+    _initialLook = startWithTips ? _firstTips() : initialPolish;
+    if (startWithTips) _applyLook(_initialLook);
+    _plans = {
+      1: (
+        name: '方案 1',
+        look: _initialLook,
+        other: startWithTips ? initialPolish : null,
+      ),
+    };
     _load();
     unawaited(_loadDiyLibrary());
   }
@@ -282,11 +349,17 @@ class _EditorPageState extends State<EditorPage> {
 
   Map<int, _TryOnPlan> _capturePlans() => {
     ..._plans,
-    _activePlanId: (name: _plans[_activePlanId]!.name, look: _captureLook()),
+    _activePlanId: _capturePlan(),
   };
+
+  _TryOnPlan _capturePlan({String? name}) {
+    final plan = _plans[_activePlanId]!;
+    return (name: name ?? plan.name, look: _captureLook(), other: plan.other);
+  }
 
   _TryOnLook _captureLook() => _TryOnLook(
     styles: Map.of(_styles),
+    shapes: _shapes,
     coatAmounts: Map.of(_coatAmounts),
     handCoatAmount: _handCoatAmount,
     gloss: _gloss,
@@ -295,10 +368,18 @@ class _EditorPageState extends State<EditorPage> {
   );
 
   void _applyLook(_TryOnLook look, {bool matchSelectedNail = false}) {
-    _styles = {
-      for (final nail in _nails)
-        nail.id: look.styles[nail.id] ?? look.currentStyle,
-    };
+    if (_wearing != look.pressOn) {
+      _selected = null;
+      _all = true;
+      _refine = _adding = _largeEdges = false;
+      _browsing = null;
+      _fitCue = _FitCue.turn;
+      _tool = look.pressOn ? _EditorTool.sets : _EditorTool.styles;
+      _resetMaskEditing(null);
+      _resetToolsScroll();
+    }
+    _styles = {for (final nail in _nails) nail.id: look.styleFor(nail.id)};
+    _shapes = look.shapes;
     _coatAmounts = {
       for (final nail in _nails)
         if (look.coatAmounts.containsKey(nail.id) ||
@@ -318,7 +399,7 @@ class _EditorPageState extends State<EditorPage> {
     final id = _nextPlanId++;
     _remember();
     setState(() {
-      _plans = {..._capturePlans(), id: (name: '方案 $id', look: _captureLook())};
+      _plans = {..._capturePlans(), id: _capturePlan(name: '方案 $id')};
       _activePlanId = id;
       _coatGestureScope = null;
     });
@@ -346,6 +427,7 @@ class _EditorPageState extends State<EditorPage> {
         if (_compareWith == id) _compareWith = removeCurrent ? 0 : previous;
         _plans = plans;
         _activePlanId = id;
+        _browsing = null;
         _applyLook(target.look, matchSelectedNail: true);
         _coatGestureScope = null;
       });
@@ -358,7 +440,7 @@ class _EditorPageState extends State<EditorPage> {
 
   Future<void> _prepareLook(_TryOnLook look, List<NailRegion> nails) async {
     await _renderer?.prepareStyles([
-      for (final nail in nails) look.styles[nail.id] ?? look.currentStyle,
+      for (final nail in nails) look.styleFor(nail.id),
       look.currentStyle,
     ]);
   }
@@ -404,7 +486,7 @@ class _EditorPageState extends State<EditorPage> {
     }
     _remember();
     setState(() {
-      _plans = {..._plans, id: (name: result, look: _captureLook())};
+      _plans = {..._plans, id: _capturePlan(name: result)};
     });
   }
 
@@ -421,6 +503,7 @@ class _EditorPageState extends State<EditorPage> {
         entry.key: (
           name: entry.value.name,
           look: entry.value.look.replaceStyle(id, replacement),
+          other: entry.value.other?.replaceStyle(id, replacement),
         ),
     };
     _applyLook(_plans[_activePlanId]!.look, matchSelectedNail: true);
@@ -466,6 +549,7 @@ class _EditorPageState extends State<EditorPage> {
         _coatGestureScope = null;
         if (!_nails.any((n) => n.id == _selected)) {
           _selected = null;
+          _browsing = null;
           _refine = false;
         }
         _resetMaskEditing(_selectedNail);
@@ -487,11 +571,10 @@ class _EditorPageState extends State<EditorPage> {
     // A shared, newly added nail might not have an explicit style in this plan yet.
     return _renderer!.export(
       _nails,
-      {
-        for (final nail in _nails)
-          nail.id: look.styles[nail.id] ?? look.currentStyle,
-      },
+      {for (final nail in _nails) nail.id: look.styleFor(nail.id)},
       look.gloss,
+      shapes: look.shapes.forNails(_nails),
+      shapeLengths: look.shapes.lengthsForNails(_nails),
       coatAmounts: {
         for (final nail in _nails)
           nail.id: look.coatAmounts[nail.id] ?? look.handCoatAmount,
@@ -512,18 +595,190 @@ class _EditorPageState extends State<EditorPage> {
     });
   }
 
+  Future<void> _loadScannedKits() async {
+    try {
+      final saved = await widget.kitLibrary.load();
+      if (mounted) setState(() => _scanned = saved);
+    } catch (_) {
+      if (mounted) _message('自制套系暂时无法读取，仍可使用内置套系。');
+    }
+  }
+
+  Future<bool> _scanKit(TipHand hand) async {
+    if (_planBlocked || _original || !_wearing) return false;
+    PressOnKit? saved;
+    final success = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+        builder: (_) => CardScanPage(
+          onSave: (name, tips) async {
+            await _scannedLoad;
+            saved = await widget.kitLibrary.save(name, tips);
+          },
+        ),
+      ),
+    );
+    if (!mounted || success != true || saved == null) return false;
+    final kit = saved!;
+    setState(() => _scanned = [kit, ..._scanned]);
+    _applyKit(kit, hand);
+    _message('已保存「${kit.title}」，可在套系中再次试戴');
+    return true;
+  }
+
+  Future<void> _forgetKit(PressOnKit kit) async {
+    await widget.kitLibrary.delete(kit);
+    if (!mounted) return;
+    // Current plans retain their drawings, just like an exported result.
+    setState(() {
+      _scanned = _scanned.where((item) => item != kit).toList();
+      if (_browsing == kit) _browsing = null;
+    });
+  }
+
+  _TryOnLook _firstTips() {
+    _scannedLoad ??= _loadScannedKits();
+    final kit = PressOnCard.kits.first;
+    final pieces = kit.arrange(_nails);
+    return _TryOnLook(
+      styles: pieces,
+      coatAmounts: const {},
+      handCoatAmount: defaultNailCoatAmount,
+      gloss: .65,
+      lightDirection: defaultNailLightDirection,
+      currentStyle: pieces.values.firstOrNull ?? PressOnStyle(kit, 0),
+    );
+  }
+
+  Future<void> _switchBranch(bool wear) async {
+    if (_saveBlocked || _original) return;
+    if (_wearing == wear) {
+      _setTool(wear ? _EditorTool.sets : _EditorTool.styles);
+      return;
+    }
+    FocusScope.of(context).unfocus();
+    final previous = _capturePlan();
+    final next = previous.other ?? (wear ? _firstTips() : _initialLook);
+    final before = _Snapshot(
+      _nails,
+      _confirmedEdges,
+      _capturePlans(),
+      _activePlanId,
+    );
+    setState(() => _restoring = true);
+    try {
+      await _prepareLook(next, _nails);
+      if (!mounted) return;
+      setState(() {
+        _record(before);
+        _plans = {
+          ..._plans,
+          _activePlanId: (
+            name: previous.name,
+            look: next,
+            other: previous.look,
+          ),
+        };
+        _coatGestureScope = null;
+        _applyLook(next);
+      });
+    } catch (_) {
+      if (mounted) _message('当前款式暂时无法读取，请重试。');
+    } finally {
+      if (mounted) setState(() => _restoring = false);
+    }
+  }
+
   void _applyArrangement(Map<int, NailStyle> styles) {
     if (_planBlocked || styles.isEmpty) return;
     final first = styles.values.first;
-    if (styles.entries.every((e) => e.value == _styles[e.key])) return;
+    if (styles.entries.every((e) {
+      final previous = _styles[e.key];
+      final next = e.value;
+      return next == previous ||
+          (next is PressOnStyle &&
+              previous is PressOnStyle &&
+              previous.id == next.id &&
+              previous.samePlacement(next));
+    })) {
+      return;
+    }
     _remember();
     setState(() {
       _styles = {..._styles, ...styles};
       _currentStyle = first;
+      _browsing = null;
       _all = true;
       _selected = null;
       _coatGestureScope = null;
     });
+  }
+
+  PressOnStyle? _pressOn(int? id) {
+    final style = _styles[id];
+    return style is PressOnStyle ? style : null;
+  }
+
+  void _changePiece(PressOnStyle next, {bool record = false}) {
+    if (!next.kit.published) return;
+    final id = _selected;
+    if (id == null || !_wearing || _planBlocked || _original) return;
+    final current = _pressOn(id);
+    if (current != null &&
+        current.id == next.id &&
+        current.samePlacement(next)) {
+      return;
+    }
+    if (record) _remember();
+    setState(() {
+      _styles = {..._styles, id: next};
+      _currentStyle = next;
+    });
+  }
+
+  void _setTipFit(TipFit fit) {
+    final current = _pressOn(_selected);
+    if (current != null) _changePiece(current.change(fit: fit));
+  }
+
+  void _resetTip() {
+    final current = _pressOn(_selected);
+    if (current != null) _changePiece(current.resetFit(), record: true);
+  }
+
+  void _switchTipHand(TipHand hand) {
+    if (!_wearing || _original) return;
+    _applyArrangement({
+      for (final nail in _nails.where((n) => n.enabled))
+        if (_pressOn(nail.id) case final piece?)
+          nail.id: piece.change(hand: hand),
+    });
+  }
+
+  void _applyKit(PressOnKit kit, TipHand hand) {
+    if (!kit.published) return;
+    final arrangement = kit.arrange(_nails, hand: hand);
+    _applyArrangement({
+      for (final e in arrangement.entries)
+        e.key: e.value.replacing(_pressOn(e.key)),
+    });
+  }
+
+  // Reverse only the designs in each group. Position corrections belong to
+  // the photograph's nails and should stay attached to those nails.
+  void _reversePieces() {
+    final ordered = NailSet.ordered(
+      _nails,
+    ).where((n) => _pressOn(n.id) != null).toList();
+    final next = <int, NailStyle>{};
+    for (var i = 0; i < ordered.length; i += 5) {
+      final group = ordered.skip(i).take(5).toList();
+      for (final (j, nail) in group.indexed) {
+        next[nail.id] = _pressOn(
+          group[group.length - 1 - j].id,
+        )!.replacing(_pressOn(nail.id));
+      }
+    }
+    _applyArrangement(next);
   }
 
   void _shiftArrangement() {
@@ -728,18 +983,43 @@ class _EditorPageState extends State<EditorPage> {
       }
       return;
     }
-    final hit = _nails.reversed
-        .where((n) => n.enabled && n.contains(point))
-        .firstOrNull;
+    final visible = _nails.reversed.where((n) => n.enabled);
+    final tipHit = _adjust && !_large
+        ? null
+        : visible.where((n) {
+            final style = _pressOn(n.id);
+            return style != null && _renderer!.hitsTip(n, style, point);
+          }).firstOrNull;
+    final hit =
+        tipHit ??
+        visible.where((n) {
+          // Frontmost visible outline wins. A transparent corner of the
+          // segmentation crop must never steal a neighbouring fingertip.
+          if (_wearing) return n.contains(point);
+          return n.covers(point) ||
+              _renderer?.hitsShape(
+                    n,
+                    _shapes[n.id],
+                    point,
+                    length: _shapes.lengthOf(n.id),
+                  ) ==
+                  true;
+        }).firstOrNull;
     setState(() {
       if (_selected != hit?.id) _fitCue = _FitCue.turn;
+      _lengthScope = null;
       _selected = hit?.id;
       if (hit != null) {
-        if (_tool == _EditorTool.sets) _tool = _EditorTool.styles;
+        if (_tool == _EditorTool.sets && !_large && !_wearing) {
+          _tool = _EditorTool.styles;
+        }
+        if (_wearing && !_large && !_comparing) _tool = _EditorTool.sets;
         _all = false;
         _currentStyle = _styles[hit.id] ?? _currentStyle;
       }
-      if (hit == null && !_adjust) _all = true;
+      if (hit == null && (!_adjust || _large)) _all = true;
+      if (hit == null) _browsing = null;
+      if (hit == null || tipHit != null) _largeEdges = false;
       _maskGeneration++;
       _resetMaskEditing(hit);
     });
@@ -775,6 +1055,9 @@ class _EditorPageState extends State<EditorPage> {
     if (!mounted || _selected != nail.id || _editingLocked || _fitting) return;
     final generation = ++_maskGeneration;
     final before = _selectedNail;
+    if (before != null && _shapes[before.id] != PolishShape.natural) {
+      nail = _renderer!.preservePolishTip(before, nail);
+    }
     // Publish geometry before the asynchronous upload, so moving to another
     // nail cannot leave the cache and the current region referring to different
     // masks. The renderer drops superseded uploads for the same region ID.
@@ -830,7 +1113,7 @@ class _EditorPageState extends State<EditorPage> {
       if (!mounted || generation != _fitGeneration || _selected != old.id) {
         return;
       }
-      final nail = preserveRefitOrientation(fitted, old);
+      var nail = preserveRefitOrientation(fitted, old);
       if (identical(nail, old)) {
         if (_guidingFit && !_refine) {
           _fitCue = _FitCue.manual;
@@ -838,6 +1121,9 @@ class _EditorPageState extends State<EditorPage> {
         }
         _message('没有找到可靠的新甲缘，已保留当前角度和轮廓，可继续手动修边。');
         return;
+      }
+      if (_shapes[old.id] != PolishShape.natural) {
+        nail = _renderer!.preservePolishTip(old, nail);
       }
       await _renderer?.addMask(nail);
       if (!mounted || generation != _fitGeneration || _selected != old.id) {
@@ -853,7 +1139,11 @@ class _EditorPageState extends State<EditorPage> {
       if (_guidingFit) {
         _fitCue = _FitCue.turn;
       } else {
-        _message('甲缘已更新，保留了您调整的角度和位置。');
+        _message(
+          _shapes[old.id] == PolishShape.natural
+              ? '甲缘已更新，保留了您调整的角度和位置。'
+              : '甲缘已更新，甲尖形状和延长保持不变。',
+        );
       }
     } catch (_) {
       if (!mounted || generation != _fitGeneration) return;
@@ -882,7 +1172,7 @@ class _EditorPageState extends State<EditorPage> {
   }
 
   void _changeCoatAmount(double value) {
-    if (!_canChangeCoatAmount ||
+    if (!_canEditPolishScope ||
         _coatGestureScope != (_all, _selected) ||
         value == _activeCoatAmount) {
       return;
@@ -900,6 +1190,80 @@ class _EditorPageState extends State<EditorPage> {
     } else if (selected != null) {
       setState(() => _coatAmounts = {..._coatAmounts, selected: value});
     }
+  }
+
+  PolishShape? get _activeShape {
+    final current = {
+      for (final n in _nails)
+        if (n.enabled && (_all || n.id == _selected)) _shapes[n.id],
+    };
+    return current.length == 1 ? current.first : null;
+  }
+
+  void _selectShape(PolishShape shape) {
+    if (_planBlocked ||
+        _original ||
+        !_canEditPolishScope ||
+        _activeShape == shape) {
+      return;
+    }
+    _remember();
+    setState(() {
+      _shapes = _all
+          ? _shapes.setHand(shape)
+          : _shapes.setFinger(_selected!, shape);
+    });
+  }
+
+  double? get _activeLength {
+    final lengths = {
+      for (final n in _nails)
+        if (n.enabled && (_all || n.id == _selected)) _shapes.lengthOf(n.id),
+    };
+    return lengths.length == 1 ? lengths.first : null;
+  }
+
+  void _nudgeMixedLengths(double delta) {
+    if (!_all ||
+        !_canEditPolishScope ||
+        _planBlocked ||
+        _original ||
+        _tool != _EditorTool.shape) {
+      return;
+    }
+    var next = _shapes;
+    for (final n in _nails.where((n) => n.enabled)) {
+      final length = _shapes.lengthOf(n.id);
+      if (length == 0 && delta < 0) continue;
+      final target = ((length + delta) * 100).round() / 100;
+      next = next.setLength(target, id: n.id);
+    }
+    if (identical(next, _shapes)) return;
+    _remember();
+    setState(() => _shapes = next);
+  }
+
+  void _beginLength() {
+    _lengthScope = (_activePlanId, _all, _selected);
+    _lengthUndoRecorded = false;
+  }
+
+  void _changeLength(double value) {
+    if (_planBlocked ||
+        _original ||
+        !_canEditPolishScope ||
+        _lengthScope != (_activePlanId, _all, _selected) ||
+        _tool != _EditorTool.shape ||
+        value == _activeLength) {
+      return;
+    }
+    if (!_lengthUndoRecorded) {
+      _remember();
+      _lengthUndoRecorded = true;
+    }
+    setState(
+      () => _shapes = _shapes.setLength(value, id: _all ? null : _selected),
+    );
   }
 
   Future<void> _shareFile(XFile file) async {
@@ -995,7 +1359,8 @@ class _EditorPageState extends State<EditorPage> {
     _maskGeneration++;
     _fitGeneration++;
     _libraryGeneration++;
-    _photoTransform.dispose();
+    _normalTransform.dispose();
+    _largeTransform.dispose();
     _toolsScroll.dispose();
     _renderer?.dispose();
     super.dispose();
@@ -1007,9 +1372,16 @@ class _EditorPageState extends State<EditorPage> {
     final count = _nails.where((n) => n.enabled).length;
     final pending = _pending;
     return PopScope(
-      canPop: pending.isEmpty && !_saving,
+      canPop: !_large && !_swapping && pending.isEmpty && !_saving,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) _leave();
+        if (didPop) return;
+        if (_large) {
+          _closeLarge();
+        } else if (_swapping) {
+          setState(() => _browsing = null);
+        } else {
+          _leave();
+        }
       },
       child: _editor(count, renderer, pending),
     );
@@ -1194,315 +1566,540 @@ class _EditorPageState extends State<EditorPage> {
           ? GuideTopic.nailDetail
           : GuideTopic.nailEdges;
     }
-    if (count == 0) return GuideTopic.nailEdges;
     if (_comparing) return GuideTopic.nailPlans;
+    if (_wearing) {
+      return _tool == _EditorTool.finish
+          ? GuideTopic.pressOnEffects
+          : GuideTopic.pressOn;
+    }
+    if (count == 0) return GuideTopic.nailEdges;
     return switch (_tool) {
-      _EditorTool.styles => GuideTopic.nailStyles,
+      _EditorTool.styles || _EditorTool.shape => GuideTopic.nailStyles,
       _EditorTool.sets => GuideTopic.nailSets,
       _EditorTool.finish => GuideTopic.nailEffects,
       _EditorTool.edges => GuideTopic.nailEdges,
     };
   }
 
-  Widget _editor(int count, NailRenderer? renderer, List<int> pending) {
-    final practice = _fitPractice(count);
-    return Scaffold(
-      appBar: AppBar(
-        titleSpacing: 0,
-        title: const FittedBox(
-          fit: BoxFit.scaleDown,
+  List<Widget> _historyButtons() => [
+    IconButton(
+      tooltip: '撤销',
+      onPressed: _history.isEmpty || _editingLocked || _fitting
+          ? null
+          : () => _restore(),
+      icon: const Icon(Icons.undo_rounded),
+    ),
+    IconButton(
+      tooltip: '重做',
+      onPressed: _redo.isEmpty || _editingLocked || _fitting
+          ? null
+          : () => _restore(redo: true),
+      icon: const Icon(Icons.redo_rounded),
+    ),
+  ];
+
+  void _openLarge() {
+    if (_planBlocked || _comparing || _original) return;
+    FocusScope.of(context).unfocus();
+    _largeTransform.value = Matrix4.identity();
+    setState(() {
+      _large = true;
+      _largeEdges = _adjust && _selected != null;
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _large) _focusSelected(initial: true);
+    });
+  }
+
+  void _closeLarge() {
+    setState(() {
+      _large = false;
+      _largeEdges = false;
+      _originalPreviewPointer = null;
+      _coatGestureScope = null;
+    });
+  }
+
+  AppBar _largeBar() => AppBar(
+    automaticallyImplyLeading: false,
+    title: const FittedBox(
+      fit: BoxFit.scaleDown,
+      child: Text('大图试戴', style: TextStyle(fontSize: 18)),
+    ),
+    actions: [
+      ..._historyButtons(),
+      IconButton(
+        tooltip: '查看全图',
+        key: const ValueKey('reset-photo-view'),
+        onPressed: _resetPhotoZoom,
+        icon: const Icon(Icons.fit_screen_rounded),
+      ),
+      TextButton(
+        key: const ValueKey('nail-large-done'),
+        onPressed: _closeLarge,
+        child: const Text('完成'),
+      ),
+    ],
+  );
+
+  // Keep the viewport size constant while changing fingers. A jump here
+  // would displace the photo under a pinch or a precision adjustment.
+  Widget _largeControls(BoxConstraints constraints) {
+    final tip = _pressOn(_selected);
+    final single = _selectedNail?.enabled == true;
+    final enabled = !_planBlocked && !_original;
+    final compact = constraints.maxWidth >= 600 && constraints.maxHeight < 450;
+    final row = Row(
+      children: [
+        if (single)
+          IconButton(
+            tooltip: '聚焦当前甲片',
+            key: const ValueKey('nail-large-focus'),
+            onPressed: enabled ? _focusSelected : null,
+            icon: const Icon(Icons.center_focus_strong_rounded, size: 22),
+          ),
+        Expanded(
           child: Text(
-            '我的试戴',
-            style: TextStyle(fontSize: 19, fontWeight: FontWeight.w600),
+            tip != null
+                ? '${tip.name}  ·  ${tip.fit.degrees.round()}°'
+                : !single
+                ? '点选甲片精修，双指缩放照片'
+                : _largeEdges
+                ? '拖动白点贴合甲缘'
+                : '单指 · ${_currentStyle.name}',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            textAlign: single ? TextAlign.start : TextAlign.center,
+            style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
           ),
         ),
-        actions: [
-          IconButton(
-            tooltip: '撤销',
-            onPressed: _history.isEmpty || _editingLocked || _fitting
-                ? null
-                : () => _restore(),
-            icon: const Icon(Icons.undo_rounded),
+        if (tip != null) ...[
+          TextButton(
+            key: const ValueKey('tip-flip'),
+            onPressed: enabled
+                ? () => _changePiece(
+                    tip.change(fit: tip.fit.flip()),
+                    record: true,
+                  )
+                : null,
+            child: const Text('掉头'),
           ),
           IconButton(
-            tooltip: '重做',
-            onPressed: _redo.isEmpty || _editingLocked || _fitting
-                ? null
-                : () => _restore(redo: true),
-            icon: const Icon(Icons.redo_rounded),
+            key: const ValueKey('tip-reset'),
+            tooltip: '还原这片的尺寸、位置和角度',
+            onPressed: enabled && tip.hasManualFit ? _resetTip : null,
+            icon: const Icon(Icons.restart_alt, size: 21),
           ),
-          if (!_adjust)
-            TextButton(
-              key: const ValueKey('compare-toggle'),
-              onPressed: count == 0 || _planBlocked || _original
-                  ? null
-                  : _toggleComparison,
-              child: Text(
-                _comparing ? '完成对比' : '滑动对比',
-                style: const TextStyle(
-                  fontWeight: FontWeight.w600,
-                  fontSize: 13,
-                ),
-              ),
-            ),
-          PopupMenuButton<_ExportChoice>(
-            tooltip: '保存或导出',
-            enabled: !_saveBlocked,
-            icon: const Icon(Icons.ios_share_rounded),
-            onSelected: _save,
-            itemBuilder: (_) => [
-              PopupMenuItem(
-                value: _ExportChoice.current,
-                child: Text(_comparing ? '保存右侧方案' : '保存到本机'),
-              ),
-              if (_plans.length > 1 &&
-                  pending.isNotEmpty &&
-                  (pending.length > 1 || pending.first != _activePlanId))
-                PopupMenuItem(
-                  key: const ValueKey('nail-save-pending'),
-                  value: _ExportChoice.pending,
-                  child: Text('保存未存方案（${pending.length} 张）'),
-                ),
-              PopupMenuItem(
-                value: _ExportChoice.share,
-                child: Text(_comparing ? '导出右侧方案' : '导出'),
-              ),
-            ],
+        ] else if (single && !_wearing)
+          TextButton(
+            key: const ValueKey('nail-large-contour'),
+            onPressed: enabled
+                ? () => setState(() => _largeEdges = !_largeEdges)
+                : null,
+            child: Text(_largeEdges ? '收起修边' : '修边'),
           ),
-        ],
-      ),
-      body: AbsorbPointer(
-        key: const ValueKey('editor-operation-lock'),
-        absorbing: _editingLocked,
-        child: SafeArea(
-          top: false,
-          child: _fitEditor(
-            photo: Container(
-              margin: const EdgeInsets.symmetric(horizontal: 10),
-              clipBehavior: Clip.antiAlias,
-              decoration: BoxDecoration(
-                color: const Color(0xFFF1ECEA),
-                borderRadius: BorderRadius.circular(24),
-              ),
-              child: Stack(
-                key: _fitImage,
+      ],
+    );
+    final Widget tuning = tip != null
+        ? TipSizeSlider(
+            fit: tip.fit,
+            enabled: enabled,
+            onStart: _remember,
+            onFit: _setTipFit,
+          )
+        : _wearing
+        ? const Center(child: Text('拖动空白处平移照片', style: TextStyle(fontSize: 13)))
+        : _coatRow();
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      child: SizedBox(
+        height: compact ? 48 : 96,
+        child: compact
+            ? Row(
                 children: [
-                  Positioned.fill(
-                    child: LayoutBuilder(
-                      builder: (context, box) {
-                        _photoViewportSize = box.biggest;
-                        final photoSize = Size(
-                          widget.analysis.width.toDouble(),
-                          widget.analysis.height.toDouble(),
-                        );
-                        final fitted = applyBoxFit(
-                          BoxFit.contain,
-                          photoSize,
-                          box.biggest,
-                        ).destination;
-                        final photoOrigin = Offset(
-                          (box.maxWidth - fitted.width) / 2,
-                          (box.maxHeight - fitted.height) / 2,
-                        );
-                        final photoScale = photoSize.width / fitted.width;
-                        final photoScene = renderer == null
-                            ? Center(
-                                child: _loadError == null
-                                    ? const CircularProgressIndicator()
-                                    : Padding(
-                                        padding: const EdgeInsets.all(24),
-                                        child: Text(_loadError!),
-                                      ),
-                              )
-                            : NailScene(
-                                renderer: renderer,
-                                nails: _nails,
-                                styles: _styles,
-                                gloss: _gloss,
-                                coatAmounts: _coatAmounts,
-                                lightDirection: _lightDirection,
-                                original: _original,
-                                outlines: _adjust && !_refine,
-                                selectedId: _selected,
-                              );
-                        return Stack(
-                          fit: StackFit.expand,
-                          children: [
-                            PhotoViewport(
-                              controller: _photoTransform,
-                              enabled:
-                                  renderer != null &&
-                                  !_editingLocked &&
-                                  !_fitting,
-                              interactionBounds: photoOrigin & fitted,
-                              onTap: (point) =>
-                                  _tapPhoto((point - photoOrigin) * photoScale),
-                              onSceneDragStart: _remember,
-                              onSceneDrag:
-                                  _adjust &&
-                                      !_refine &&
-                                      _selected != null &&
-                                      !_adding
-                                  ? (delta) => _updateSelected(
-                                      (n) => n.copyWith(
-                                        center: Offset(
-                                          (n.center.dx + delta.dx * photoScale)
-                                              .clamp(0.0, photoSize.width),
-                                          (n.center.dy + delta.dy * photoScale)
-                                              .clamp(0.0, photoSize.height),
-                                        ),
-                                      ),
-                                    )
-                                  : null,
-                              child: photoScene,
-                            ),
-                            if (renderer != null &&
-                                _adjust &&
-                                _refine &&
-                                !_original &&
-                                _selectedNail != null)
-                              _contourOverlay(_selectedNail!, box.biggest),
-                          ],
-                        );
-                      },
-                    ),
-                  ),
-                  if (_comparing && renderer != null)
-                    Positioned.fill(
-                      child: NailComparison(
-                        original: renderer.photo,
-                        transform: _photoTransform,
-                        labels: {
-                          0: '原图',
-                          for (final e in _plans.entries) e.key: e.value.name,
-                        },
-                        active: _activePlanId,
-                        reference: _compareWith!,
-                        onReference: (id) {
-                          if (!_planBlocked &&
-                              _comparing &&
-                              id != _activePlanId &&
-                              (id == 0 || _plans.containsKey(id))) {
-                            setState(() => _compareWith = id);
-                          }
-                        },
-                        renderReference: _renderReference,
-                        onError: () {
-                          setState(() => _compareWith = 0);
-                          _message('方案图片读取失败，已切换到原图。');
-                        },
-                      ),
-                    ),
-                  if (_saving)
-                    const Positioned.fill(
-                      child: ColoredBox(
-                        color: Color(0x55000000),
-                        child: Center(
-                          child: CircularProgressIndicator(color: Colors.white),
-                        ),
-                      ),
-                    ),
-                  if (_original)
-                    Positioned(top: 12, left: 12, child: _tag('原始照片')),
-                  if (!_comparing)
-                    Positioned(
-                      key: const ValueKey('hold-original-preview'),
-                      bottom: 12,
-                      right: 12,
-                      child: Listener(
-                        onPointerDown: _holdOriginalPreview,
-                        onPointerUp: _releaseOriginalPreview,
-                        onPointerCancel: _releaseOriginalPreview,
-                        child: Semantics(
-                          label: '按住查看原图',
-                          button: true,
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 14,
-                              vertical: 11,
-                            ),
-                            decoration: BoxDecoration(
-                              color: Colors.white.withValues(alpha: .93),
-                              borderRadius: BorderRadius.circular(24),
-                            ),
-                            child: const Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(Icons.compare_rounded, size: 17),
-                                SizedBox(width: 6),
-                                Text('按住看原图'),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  if (_fitting && !_adding)
-                    Positioned(left: 12, bottom: 64, child: _tag('正在重新贴合甲面…')),
-                  Positioned(
-                    right: 8,
-                    top: _comparing ? null : 6,
-                    bottom: _comparing ? 6 : null,
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        if (_adjust && _refine) ...[
-                          IconButton.filledTonal(
-                            tooltip: '放大修边',
-                            onPressed: _focusSelected,
-                            icon: const Icon(Icons.zoom_in_rounded),
-                          ),
-                          const SizedBox(width: 4),
-                        ],
-                        IconButton.filledTonal(
-                          tooltip: '查看全图',
-                          key: const ValueKey('reset-photo-view'),
-                          onPressed: _resetPhotoZoom,
-                          icon: const Icon(Icons.fit_screen_rounded),
-                        ),
-                      ],
-                    ),
-                  ),
-                  if (_adding)
-                    Positioned(
-                      left: 12,
-                      bottom: 64,
-                      right: 12,
-                      child: _tag(_fitting ? '正在贴合附近甲面…' : '点一下漏掉的指甲中心，再拖点修边'),
-                    ),
+                  Expanded(child: row),
+                  Expanded(child: tuning),
+                ],
+              )
+            : Column(
+                children: [
+                  Expanded(child: row),
+                  Expanded(child: tuning),
                 ],
               ),
+      ),
+    );
+  }
+
+  Widget _editor(int count, NailRenderer? renderer, List<int> pending) {
+    final practice = _large ? null : _fitPractice(count);
+    return Scaffold(
+      appBar: _large
+          ? _largeBar()
+          : AppBar(
+              leadingWidth: 44,
+              centerTitle: false,
+              titleSpacing: 0,
+              title: _branchPicker(),
+              actions: [
+                ..._historyButtons(),
+                PopupMenuButton<_ExportChoice>(
+                  tooltip: '保存或导出',
+                  enabled: !_saveBlocked,
+                  icon: const Icon(Icons.ios_share_rounded),
+                  onSelected: _save,
+                  itemBuilder: (_) => [
+                    PopupMenuItem(
+                      value: _ExportChoice.current,
+                      child: Text(_comparing ? '保存右侧方案' : '保存到本机'),
+                    ),
+                    if (_plans.length > 1 &&
+                        pending.isNotEmpty &&
+                        (pending.length > 1 || pending.first != _activePlanId))
+                      PopupMenuItem(
+                        key: const ValueKey('nail-save-pending'),
+                        value: _ExportChoice.pending,
+                        child: Text('保存未存方案（${pending.length} 张）'),
+                      ),
+                    PopupMenuItem(
+                      value: _ExportChoice.share,
+                      child: Text(_comparing ? '导出右侧方案' : '导出'),
+                    ),
+                  ],
+                ),
+              ],
             ),
-            plans: NailPlanRail(
-              swatches: {
-                for (final e in _plans.entries)
-                  e.key:
-                      (e.key == _activePlanId ? _styles : e.value.look.styles)
-                          .entries
-                          .where(
-                            (item) => _nails.any(
-                              (n) => n.enabled && n.id == item.key,
+      body:
+          AbsorbPointer(
+            key: const ValueKey('editor-operation-lock'),
+            absorbing: _editingLocked,
+            child: SafeArea(
+              top: false,
+              child: _fitEditor(
+                photo: Container(
+                  margin: EdgeInsets.symmetric(horizontal: _large ? 0 : 10),
+                  clipBehavior: Clip.antiAlias,
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFF1ECEA),
+                    borderRadius: BorderRadius.circular(_large ? 0 : 24),
+                  ),
+                  child: Stack(
+                    key: _fitImage,
+                    children: [
+                      Positioned.fill(
+                        child: LayoutBuilder(
+                          builder: (context, box) {
+                            _photoViewportSize = box.biggest;
+                            final photoSize = Size(
+                              widget.analysis.width.toDouble(),
+                              widget.analysis.height.toDouble(),
+                            );
+                            final fitted = applyBoxFit(
+                              BoxFit.contain,
+                              photoSize,
+                              box.biggest,
+                            ).destination;
+                            final photoOrigin = Offset(
+                              (box.maxWidth - fitted.width) / 2,
+                              (box.maxHeight - fitted.height) / 2,
+                            );
+                            final photoScale = photoSize.width / fitted.width;
+                            final photoScene = renderer == null
+                                ? Center(
+                                    child: _loadError == null
+                                        ? const CircularProgressIndicator()
+                                        : Padding(
+                                            padding: const EdgeInsets.all(24),
+                                            child: Text(_loadError!),
+                                          ),
+                                  )
+                                : NailScene(
+                                    renderer: renderer,
+                                    nails: _nails,
+                                    styles: _styles,
+                                    gloss: _gloss,
+                                    shapes: _shapes.forNails(_nails),
+                                    shapeLengths: _shapes.lengthsForNails(
+                                      _nails,
+                                    ),
+                                    coatAmounts: _coatAmounts,
+                                    lightDirection: _lightDirection,
+                                    original: _original,
+                                    outlines: !_large && _adjust && !_refine,
+                                    selectedId: _selected,
+                                  );
+                            final frame = _editingTip && renderer != null
+                                ? PressOnFrame(
+                                    nail: _selectedNail!,
+                                    style: _pressOn(_selected)!,
+                                    renderer: renderer,
+                                    view: _photoTransform,
+                                    viewport: box.biggest,
+                                    origin: photoOrigin,
+                                    scale: 1 / photoScale,
+                                    onChange: (style, first) {
+                                      if (_editingTip) {
+                                        _changePiece(style, record: first);
+                                      }
+                                    },
+                                  )
+                                : null;
+                            return Stack(
+                              fit: StackFit.expand,
+                              children: [
+                                PhotoViewport(
+                                  controller: _photoTransform,
+                                  overlay: frame,
+                                  pickOverlayDrag: frame?.pickDrag,
+                                  enabled:
+                                      renderer != null &&
+                                      !_editingLocked &&
+                                      !_fitting,
+                                  interactionBounds: photoOrigin & fitted,
+                                  onTap: (point) {
+                                    if (_original ||
+                                        frame?.onHandle(point) == true) {
+                                      return;
+                                    }
+                                    _tapPhoto(
+                                      (point - photoOrigin) * photoScale,
+                                    );
+                                  },
+                                  onSceneDragStart: _remember,
+                                  onSceneDrag:
+                                      !_large &&
+                                          _adjust &&
+                                          !_refine &&
+                                          _selected != null &&
+                                          !_adding
+                                      ? (delta) => _updateSelected(
+                                          (n) => n.copyWith(
+                                            center: Offset(
+                                              (n.center.dx +
+                                                      delta.dx * photoScale)
+                                                  .clamp(0.0, photoSize.width),
+                                              (n.center.dy +
+                                                      delta.dy * photoScale)
+                                                  .clamp(0.0, photoSize.height),
+                                            ),
+                                          ),
+                                        )
+                                      : null,
+                                  child: photoScene,
+                                ),
+                                if (renderer != null &&
+                                    _showContour &&
+                                    !_original &&
+                                    _selectedNail != null)
+                                  _contourOverlay(_selectedNail!, box.biggest),
+                              ],
+                            );
+                          },
+                        ),
+                      ),
+                      if (_comparing && renderer != null)
+                        Positioned.fill(
+                          child: NailComparison(
+                            original: renderer.photo,
+                            transform: _photoTransform,
+                            labels: {
+                              0: '原图',
+                              for (final e in _plans.entries)
+                                e.key: e.value.name,
+                            },
+                            active: _activePlanId,
+                            reference: _compareWith!,
+                            onReference: (id) {
+                              if (!_planBlocked &&
+                                  _comparing &&
+                                  id != _activePlanId &&
+                                  (id == 0 || _plans.containsKey(id))) {
+                                setState(() => _compareWith = id);
+                              }
+                            },
+                            renderReference: _renderReference,
+                            onError: () {
+                              setState(() => _compareWith = 0);
+                              _message('方案图片读取失败，已切换到原图。');
+                            },
+                          ),
+                        ),
+                      if (_saving)
+                        const Positioned.fill(
+                          child: ColoredBox(
+                            color: Color(0x55000000),
+                            child: Center(
+                              child: CircularProgressIndicator(
+                                color: Colors.white,
+                              ),
                             ),
-                          )
-                          .map((e) => e.value.color)
-                          .toSet()
-                          .take(3)
-                          .toList(),
-              },
-              plans: {
-                for (final entry in _plans.entries) entry.key: entry.value.name,
-              },
-              activeId: _activePlanId,
-              enabled: !_planBlocked && count > 0,
-              onAdd: _addPlan,
-              onSelect: _switchPlan,
-              onRename: _renamePlan,
-              onDelete: _plans.length > 1 ? _deletePlan : null,
+                          ),
+                        ),
+                      if (_original)
+                        Positioned(top: 12, left: 12, child: _tag('原始照片')),
+                      if (!_comparing)
+                        Positioned(
+                          key: const ValueKey('hold-original-preview'),
+                          bottom: 12,
+                          right: 12,
+                          child: Listener(
+                            onPointerDown: _holdOriginalPreview,
+                            onPointerUp: _releaseOriginalPreview,
+                            onPointerCancel: _releaseOriginalPreview,
+                            child: Semantics(
+                              label: '按住查看原图',
+                              button: true,
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 14,
+                                  vertical: 11,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: Colors.white.withValues(alpha: .93),
+                                  borderRadius: BorderRadius.circular(24),
+                                ),
+                                child: const Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(Icons.compare_rounded, size: 17),
+                                    SizedBox(width: 6),
+                                    Text('按住看原图'),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      if (_fitting && !_adding)
+                        Positioned(
+                          left: 12,
+                          bottom: 64,
+                          child: _tag('正在重新贴合甲面…'),
+                        ),
+                      if (!_large)
+                        Positioned(
+                          right: 8,
+                          top: _comparing ? null : 6,
+                          bottom: _comparing ? 6 : null,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              if (!_comparing && !_adding && !_typing)
+                                Padding(
+                                  padding: const EdgeInsets.only(right: 4),
+                                  child: TextButton.icon(
+                                    key: const ValueKey('nail-large-view'),
+                                    style: TextButton.styleFrom(
+                                      backgroundColor: Colors.white.withValues(
+                                        alpha: .95,
+                                      ),
+                                      foregroundColor: const Color(0xff803e50),
+                                      minimumSize: const Size(68, 40),
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 10,
+                                      ),
+                                    ),
+                                    onPressed: _planBlocked || _original
+                                        ? null
+                                        : _openLarge,
+                                    icon: const Icon(
+                                      Icons.open_in_full_rounded,
+                                      size: 16,
+                                    ),
+                                    label: const Text('大图'),
+                                  ),
+                                ),
+                              if (_adjust && _refine) ...[
+                                IconButton.filledTonal(
+                                  tooltip: '放大修边',
+                                  onPressed: _focusSelected,
+                                  icon: const Icon(Icons.zoom_in_rounded),
+                                ),
+                                const SizedBox(width: 4),
+                              ],
+                              IconButton.filledTonal(
+                                tooltip: '查看全图',
+                                key: const ValueKey('reset-photo-view'),
+                                onPressed: _resetPhotoZoom,
+                                icon: const Icon(Icons.fit_screen_rounded),
+                              ),
+                            ],
+                          ),
+                        ),
+                      if (_adding)
+                        Positioned(
+                          left: 12,
+                          bottom: 64,
+                          right: 12,
+                          child: _tag(
+                            _fitting ? '正在贴合附近甲面…' : '点一下漏掉的指甲中心，再拖点修边',
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+                plans: NailPlanRail(
+                  trailing: _adjust
+                      ? null
+                      : TextButton(
+                          key: const ValueKey('compare-toggle'),
+                          style: TextButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            padding: const EdgeInsets.symmetric(horizontal: 6),
+                          ),
+                          onPressed: count == 0 || _planBlocked || _original
+                              ? null
+                              : _toggleComparison,
+                          child: SizedBox(
+                            width: 60,
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Text(
+                                _comparing ? '完成对比' : '滑动对比',
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w600,
+                                  fontSize: 13,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                  swatches: {
+                    for (final e in _plans.entries)
+                      e.key:
+                          (e.key == _activePlanId
+                                  ? _styles
+                                  : e.value.look.styles)
+                              .entries
+                              .where(
+                                (item) => _nails.any(
+                                  (n) => n.enabled && n.id == item.key,
+                                ),
+                              )
+                              .map((e) => e.value.color)
+                              .toSet()
+                              .take(3)
+                              .toList(),
+                  },
+                  plans: {
+                    for (final entry in _plans.entries)
+                      entry.key: entry.value.name,
+                  },
+                  activeId: _activePlanId,
+                  enabled: !_planBlocked && count > 0,
+                  onAdd: _addPlan,
+                  onSelect: _switchPlan,
+                  onRename: _renamePlan,
+                  onDelete: _plans.length > 1 ? _deletePlan : null,
+                ),
+                tools: _large ? const SizedBox.shrink() : _toolPanel(count),
+              ),
             ),
-            tools: _toolPanel(count),
+          ).withFirstUseTip(
+            _large ? null : _guideTopic(count),
+            top: 58,
+            practice: practice,
           ),
-        ),
-      ).withFirstUseTip(_guideTopic(count), top: 58, practice: practice),
     );
   }
 
@@ -1518,6 +2115,14 @@ class _EditorPageState extends State<EditorPage> {
     required Widget tools,
   }) => LayoutBuilder(
     builder: (context, constraints) {
+      if (_large) {
+        return Column(
+          children: [
+            Expanded(child: photo),
+            _largeControls(constraints),
+          ],
+        );
+      }
       final scroll = SingleChildScrollView(
         key: const ValueKey('editor-compact-scroll'),
         controller: _toolsScroll,
@@ -1566,6 +2171,9 @@ class _EditorPageState extends State<EditorPage> {
 
   void _setTool(_EditorTool tool) {
     if (_tool == tool || _editingLocked || _fitting) return;
+    if (_wearing && tool != _EditorTool.sets && tool != _EditorTool.finish) {
+      return;
+    }
     setState(() {
       if (tool == _EditorTool.edges) _compareWith = null;
       _tool = tool;
@@ -1581,15 +2189,67 @@ class _EditorPageState extends State<EditorPage> {
     if (_toolsScroll.hasClients) _toolsScroll.jumpTo(0);
   }
 
+  Widget _branchPicker() => ConstrainedBox(
+    constraints: const BoxConstraints(maxWidth: 178),
+    child: DecoratedBox(
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(25),
+        color: const Color(0xfff2e7e8),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(3),
+        child: Row(
+          children: [
+            for (final wear in [false, true])
+              Expanded(
+                child: Semantics(
+                  selected: wear == _wearing,
+                  child: TextButton(
+                    key: ValueKey(
+                      wear ? 'nail-tool-pressOn' : 'nail-tool-styles',
+                    ),
+                    style: TextButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 5),
+                      minimumSize: const Size(0, 38),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      shape: const StadiumBorder(),
+                      backgroundColor: wear == _wearing
+                          ? const Color(0xff863e51)
+                          : Colors.transparent,
+                      foregroundColor: wear == _wearing
+                          ? Colors.white
+                          : const Color(0xff664b52),
+                      textStyle: const TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    onPressed: _saveBlocked || _original
+                        ? null
+                        : () => _switchBranch(wear),
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(wear ? '穿戴甲' : '款式', maxLines: 1),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    ),
+  );
+
   Widget _toolBar() => Padding(
     padding: const EdgeInsets.fromLTRB(16, 2, 16, 6),
     child: Row(
       children: [
         for (final (tool, name, tooltip) in [
-          (_EditorTool.styles, '款式', '选择款式'),
-          (_EditorTool.sets, '套系', '整手搭配'),
+          if (!_wearing) (_EditorTool.styles, '选款', '选择款式'),
+          (_EditorTool.sets, '套系', _wearing ? '穿戴甲套系与微调' : '整手搭配'),
+          if (!_wearing) (_EditorTool.shape, '甲型', '选择甲片外形'),
           (_EditorTool.finish, '效果', '调整效果'),
-          (_EditorTool.edges, '甲缘', '微调甲面'),
+          if (!_wearing) (_EditorTool.edges, '甲缘', '微调甲面'),
         ])
           Expanded(
             child: Tooltip(
@@ -1598,7 +2258,11 @@ class _EditorPageState extends State<EditorPage> {
               child: Semantics(
                 selected: tool == _tool,
                 child: TextButton(
-                  key: ValueKey('nail-tool-${tool.name}'),
+                  key: ValueKey(
+                    tool == _EditorTool.styles
+                        ? 'nail-tool-choose'
+                        : 'nail-tool-${tool.name}',
+                  ),
                   onPressed: _fitting ? null : () => _setTool(tool),
                   style: TextButton.styleFrom(
                     textStyle: TextStyle(
@@ -1619,10 +2283,9 @@ class _EditorPageState extends State<EditorPage> {
                     padding: const EdgeInsets.symmetric(horizontal: 4),
                     minimumSize: const Size(0, 42),
                   ),
-                  child: Text(
-                    name,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(name, maxLines: 1),
                   ),
                 ),
               ),
@@ -1635,11 +2298,15 @@ class _EditorPageState extends State<EditorPage> {
   Widget _toolPanel(int count) => Column(
     mainAxisSize: MainAxisSize.min,
     children: [
-      if (count == 0 || widget.analysis.notice != null)
+      if (count == 0 || (!_wearing && widget.analysis.notice != null))
         Padding(
           padding: const EdgeInsets.fromLTRB(20, 4, 20, 4),
           child: Text(
-            count == 0 ? '可在「甲缘」里点「补选」，添加漏掉的指甲。' : widget.analysis.notice!,
+            _wearing
+                ? '还没有识别到指甲，先切到「款式」补选，再回来试戴。'
+                : count == 0
+                ? '可在「甲缘」里点「补选」，添加漏掉的指甲。'
+                : widget.analysis.notice!,
             style: Theme.of(context).textTheme.bodySmall,
           ),
         ),
@@ -1648,11 +2315,23 @@ class _EditorPageState extends State<EditorPage> {
           padding: const EdgeInsets.symmetric(horizontal: 16),
           child: Row(
             children: [
-              _scopeControls(),
-              const Spacer(),
+              if (_wearing)
+                const Expanded(
+                  child: Text(
+                    '整手光效',
+                    style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+                  ),
+                )
+              else ...[
+                _scopeControls(),
+                const Spacer(),
+              ],
               TextButton(
                 key: const ValueKey('reset-nail-finish'),
-                onPressed: _planBlocked || !_canChangeCoatAmount
+                onPressed:
+                    _planBlocked ||
+                        count == 0 ||
+                        (!_wearing && !_canEditPolishScope)
                     ? null
                     : _resetFinish,
                 child: const Text('恢复默认'),
@@ -1662,6 +2341,36 @@ class _EditorPageState extends State<EditorPage> {
         ),
       switch (_tool) {
         _EditorTool.styles => _stylePanel(),
+        _EditorTool.sets when _wearing => PressOnBrowser(
+          scanned: _scanned,
+          onAdd: _scanKit,
+          onDelete: _forgetKit,
+          hand:
+              _pressOn(_selected)?.hand ??
+              _styles.values.whereType<PressOnStyle>().firstOrNull?.hand ??
+              TipHand.left,
+          onHand: _switchTipHand,
+          kit:
+              _pressOn(_selected)?.kit ??
+              _styles.values.whereType<PressOnStyle>().firstOrNull?.kit,
+          browsing: _browsing,
+          onBrowse: (kit) => setState(() => _browsing = kit),
+          onReset: _resetTip,
+          single: _selectedNail?.enabled == true,
+          selected: _pressOn(_selected),
+          enabled: count > 0 && !_planBlocked && !_original,
+          onKit: _applyKit,
+          onReverse: _reversePieces,
+          onPiece: (style) =>
+              _changePiece(style.replacing(_pressOn(_selected)), record: true),
+          onFinish: () => setState(() {
+            _browsing = null;
+            _selected = null;
+            _all = true;
+          }),
+          onStart: _remember,
+          onFit: _setTipFit,
+        ),
         _EditorTool.sets => NailSetBrowser(
           styles: [
             for (final n in _nails)
@@ -1670,6 +2379,22 @@ class _EditorPageState extends State<EditorPage> {
           enabled: count > 0 && !_planBlocked,
           onApply: (set) => _applyArrangement(set.arrange(_nails)),
           onShift: _shiftArrangement,
+        ),
+        _EditorTool.shape when count == 0 => const SizedBox.shrink(),
+        _EditorTool.shape => PolishShapePicker(
+          active: _activeShape,
+          length: _activeLength,
+          onLengthNudge: _nudgeMixedLengths,
+          onLengthStart: _beginLength,
+          onLengthEnd: () => _lengthScope = null,
+          onLengthChanged: _canEditPolishScope && !_planBlocked && !_original
+              ? _changeLength
+              : null,
+          single: !_all,
+          scope: _scopeControls(),
+          onSelected: _canEditPolishScope && !_planBlocked && !_original
+              ? _selectShape
+              : null,
         ),
         _EditorTool.finish => _finishPanel(),
         _EditorTool.edges => _edgeTools(),
@@ -1680,10 +2405,11 @@ class _EditorPageState extends State<EditorPage> {
   void _resetFinish() {
     _remember();
     setState(() {
-      if (_all) {
+      if (!_wearing && _all) {
         _handCoatAmount = defaultNailCoatAmount;
         _coatAmounts = {};
-      } else if (_selected case final id?) {
+      } else if (!_wearing && _selected != null) {
+        final id = _selected!;
         _coatAmounts = {..._coatAmounts, id: defaultNailCoatAmount};
       }
       _gloss = .65;
@@ -1703,7 +2429,9 @@ class _EditorPageState extends State<EditorPage> {
               _all = all;
               if (all) _selected = null;
             });
-            if (!all && _selected == null) _message('点选照片中的甲面，再换款或调厚薄');
+            if (!all && _selected == null && _tool != _EditorTool.shape) {
+              _message('点选照片中的甲面，再换款或调厚薄');
+            }
           },
           showCheckmark: false,
           shape: const StadiumBorder(),
@@ -1724,23 +2452,32 @@ class _EditorPageState extends State<EditorPage> {
   Widget _edgeTools() => Column(
     mainAxisSize: MainAxisSize.min,
     children: [
-      Align(
-        alignment: Alignment.centerRight,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          child: TextButton.icon(
-            key: _addNail,
-            onPressed: _renderer == null
-                ? null
-                : () => setState(() {
-                    _adding = !_adding;
-                    _fitGeneration++;
-                    _fitting = false;
-                    _refine = false;
-                  }),
-            icon: Icon(_adding ? Icons.close : Icons.add_circle_outline),
-            label: Text(_adding ? '取消补选' : '补选'),
-          ),
+      Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.end,
+          children: [
+            if (_shapes.forNails(_nails).isNotEmpty)
+              Expanded(
+                child: Text(
+                  '只调整真实甲缘，保留甲型和延长',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ),
+            TextButton.icon(
+              key: _addNail,
+              onPressed: _renderer == null
+                  ? null
+                  : () => setState(() {
+                      _adding = !_adding;
+                      _fitGeneration++;
+                      _fitting = false;
+                      _refine = false;
+                    }),
+              icon: Icon(_adding ? Icons.close : Icons.add_circle_outline),
+              label: Text(_adding ? '取消补选' : '补选'),
+            ),
+          ],
         ),
       ),
       _adjustmentPanel(),
@@ -1778,44 +2515,46 @@ class _EditorPageState extends State<EditorPage> {
     ],
   );
 
+  Widget _coatRow() => Padding(
+    padding: const EdgeInsets.symmetric(horizontal: 20),
+    child: Row(
+      children: [
+        const Text('薄涂', style: TextStyle(fontSize: 12)),
+        Expanded(
+          child: Semantics(
+            label: '涂层厚薄',
+            child: Slider(
+              key: const ValueKey('nail-coat-amount'),
+              max: 2,
+              value: _activeCoatAmount,
+              onChangeStart: (_) {
+                _coatGestureScope = (_all, _selected);
+                _coatUndoRecorded = false;
+              },
+              onChangeEnd: (_) => _coatGestureScope = null,
+              onChanged: _canEditPolishScope ? _changeCoatAmount : null,
+            ),
+          ),
+        ),
+        SizedBox(
+          width: 60,
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerRight,
+            child: Text(
+              '厚涂 ${(_activeCoatAmount * 100).round()}%',
+              style: const TextStyle(fontSize: 12),
+            ),
+          ),
+        ),
+      ],
+    ),
+  );
+
   Widget _finishPanel() => Column(
     mainAxisSize: MainAxisSize.min,
     children: [
-      Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 20),
-        child: Row(
-          children: [
-            const Text('薄涂', style: TextStyle(fontSize: 12)),
-            Expanded(
-              child: Semantics(
-                label: '涂层厚薄',
-                child: Slider(
-                  key: const ValueKey('nail-coat-amount'),
-                  max: 2,
-                  value: _activeCoatAmount,
-                  onChangeStart: (_) {
-                    _coatGestureScope = (_all, _selected);
-                    _coatUndoRecorded = false;
-                  },
-                  onChangeEnd: (_) => _coatGestureScope = null,
-                  onChanged: _canChangeCoatAmount ? _changeCoatAmount : null,
-                ),
-              ),
-            ),
-            SizedBox(
-              width: 60,
-              child: FittedBox(
-                fit: BoxFit.scaleDown,
-                alignment: Alignment.centerRight,
-                child: Text(
-                  '厚涂 ${(_activeCoatAmount * 100).round()}%',
-                  style: const TextStyle(fontSize: 12),
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
+      if (!_wearing) _coatRow(),
       Padding(
         padding: const EdgeInsets.symmetric(horizontal: 20),
         child: Row(
@@ -1903,11 +2642,30 @@ class _EditorPageState extends State<EditorPage> {
     _photoTransform.value = Matrix4.identity();
   }
 
-  void _focusSelected() {
+  void _focusSelected({bool initial = false}) {
     if (_editingLocked || _fitting) return;
-    final nail = _selectedNail;
+    final selected = _selectedNail;
+    // Zoom around the whole visible plate, including a simulated free edge.
+    NailRegion visibleArea(NailRegion n) {
+      final tip = _pressOn(n.id);
+      if (tip != null) return _renderer!.placedTip(n, tip);
+      final profile = _renderer?.profileFor(
+        n,
+        _shapes[n.id],
+        length: _shapes.lengthOf(n.id),
+      );
+      if (profile == null) return n;
+      final extra = math.max(0.0, profile.growth - profile.bed.top) * n.height;
+      final direction = Offset(math.sin(n.angle), -math.cos(n.angle));
+      return n.copyWith(
+        center: n.center + direction * (extra / 2),
+        height: n.height + extra,
+      );
+    }
+
+    final nail = selected == null ? null : visibleArea(selected);
     final viewport = _photoViewportSize;
-    if (nail == null || viewport == null) return;
+    if (viewport == null || viewport.shortestSide <= 0) return;
     final natural = Size(
       widget.analysis.width.toDouble(),
       widget.analysis.height.toDouble(),
@@ -1918,13 +2676,45 @@ class _EditorPageState extends State<EditorPage> {
       (viewport.width - fitted.width) / 2,
       (viewport.height - fitted.height) / 2,
     );
-    final target = origin + nail.center * scale;
-    final zoom =
-        (viewport.shortestSide /
-                (math.max(nail.width, nail.height) * scale * 1.7))
-            .clamp(1.5, 7.0);
-    final current = _photoTransform.value;
+    final Offset target;
+    final double zoom;
+    final current = initial ? _normalTransform.value : _photoTransform.value;
     final rotation = math.atan2(current.entry(1, 0), current.entry(0, 0));
+    if (nail == null) {
+      if (!initial) return;
+      // Frame all visible nails on first opening, including long extensions.
+      Rect? area;
+      final orientation = Matrix4.rotationZ(rotation);
+      for (final n in _nails.where((n) => n.enabled)) {
+        final region = visibleArea(n);
+        final box = Rect.fromCircle(
+          center: MatrixUtils.transformPoint(
+            orientation,
+            origin + region.center * scale,
+          ),
+          radius: math.max(region.width, region.height) * scale * .62,
+        );
+        area = area?.expandToInclude(box) ?? box;
+      }
+      if (area == null || area.isEmpty) return;
+      target = MatrixUtils.transformPoint(
+        Matrix4.rotationZ(-rotation),
+        area.center,
+      );
+      zoom =
+          (.84 *
+                  math.min(
+                    viewport.width / area.width,
+                    viewport.height / area.height,
+                  ))
+              .clamp(1.0, 2.5);
+    } else {
+      target = origin + nail.center * scale;
+      zoom =
+          (viewport.shortestSide /
+                  (math.max(nail.width, nail.height) * scale * 1.7))
+              .clamp(_large ? .8 : 1.5, 7.0);
+    }
     _photoTransform.value = Matrix4.identity()
       ..translateByDouble(viewport.width / 2, viewport.height / 2, 0, 1)
       ..rotateZ(rotation)
@@ -1995,6 +2785,30 @@ class _EditorPageState extends State<EditorPage> {
                   top: displayed[i].dy - hitSize / 2,
                   child: GestureDetector(
                     key: ValueKey('contour-point-$i'),
+                    onTapUp: (details) {
+                      // A handle can overlap another nail when zoomed out.
+                      // A tap selects the visible nail, only a drag edits.
+                      final hit =
+                          displayed[i] +
+                          details.localPosition -
+                          const Offset(hitSize / 2, hitSize / 2);
+                      final point =
+                          (_photoTransform.toScene(hit) - origin) / scale;
+                      if (_nails.any(
+                        (n) =>
+                            n.enabled &&
+                            n.id != nail.id &&
+                            (n.covers(point) ||
+                                _renderer!.hitsShape(
+                                  n,
+                                  _shapes[n.id],
+                                  point,
+                                  length: _shapes.lengthOf(n.id),
+                                )),
+                      )) {
+                        _tapPhoto(point);
+                      }
+                    },
                     behavior: HitTestBehavior.opaque,
                     dragStartBehavior: DragStartBehavior.down,
                     onPanStart: (_) {
@@ -2112,8 +2926,12 @@ class _EditorPageState extends State<EditorPage> {
       key: label == '旋转' ? _turnSlider : null,
       children: [
         SizedBox(
-          width: 35,
-          child: Text(label, style: const TextStyle(fontSize: 12)),
+          width: 62,
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: Text(label, style: const TextStyle(fontSize: 12)),
+          ),
         ),
         Expanded(
           child: Slider(
@@ -2275,7 +3093,7 @@ class _EditorPageState extends State<EditorPage> {
               (value) => _updateSelected((n) => n.copyWith(width: value)),
             ),
             slider(
-              '长度',
+              '甲面长度',
               nail.height,
               5,
               maxSize * .5,

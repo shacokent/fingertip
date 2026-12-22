@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:offline_nail_demo/main.dart';
+import 'package:offline_nail_demo/models/nail_models.dart';
 import 'package:offline_nail_demo/screens/live_makeup_page.dart';
 import 'package:offline_nail_demo/screens/home_page.dart';
 import 'package:offline_nail_demo/services/photo_makeup.dart';
@@ -111,7 +112,8 @@ void main() {
 
     await tapKey('home-teaching');
     for (final group in ['nails', 'makeup']) {
-      for (var i = 0; i < 3; i++) {
+      final count = group == 'nails' ? NailPractice.values.length : 3;
+      for (var i = 0; i < count; i++) {
         await tapKey('topic-$group-$i');
         final slider = find.byKey(
           ValueKey('${group == 'nails' ? 'nail' : group}-lesson-slider-$i'),
@@ -121,9 +123,13 @@ void main() {
         before.onChanged!(before.max);
         await tester.pumpAndSettle();
         if (i == 0) {
+          await tester.ensureVisible(find.byType(Tab).last);
+          await tester.pumpAndSettle();
           await tester.tap(find.byType(Tab).last);
           await tester.pumpAndSettle();
           expect(slider, findsNothing);
+          await tester.ensureVisible(find.byType(Tab).first);
+          await tester.pumpAndSettle();
           await tester.tap(find.byType(Tab).first);
           await tester.pumpAndSettle();
           expect(tester.widget<Slider>(slider).value, before.max);
@@ -149,7 +155,12 @@ void main() {
         expect(tester.takeException(), isNull);
       }
     }
-    expect(picks, [true, true, true, false, false, false]);
+    expect(picks, [
+      for (final _ in NailPractice.values) true,
+      false,
+      false,
+      false,
+    ]);
   });
 
   testWidgets(
