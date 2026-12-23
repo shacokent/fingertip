@@ -16,6 +16,7 @@ import '../models/press_on_card.dart';
 import '../widgets/press_on_browser.dart';
 import '../widgets/press_on_frame.dart';
 import '../widgets/nail_set_browser.dart';
+import '../widgets/polish_selection_frame.dart';
 import '../widgets/polish_shape_picker.dart';
 import '../models/diy_models.dart';
 import '../services/diy_library.dart';
@@ -367,7 +368,7 @@ class _EditorPageState extends State<EditorPage> {
     currentStyle: _currentStyle,
   );
 
-  void _applyLook(_TryOnLook look, {bool matchSelectedNail = false}) {
+  void _applyLook(_TryOnLook look) {
     if (_wearing != look.pressOn) {
       _selected = null;
       _all = true;
@@ -389,9 +390,10 @@ class _EditorPageState extends State<EditorPage> {
     _handCoatAmount = look.handCoatAmount;
     _gloss = look.gloss;
     _lightDirection = look.lightDirection;
-    _currentStyle = matchSelectedNail && !_all
-        ? _styles[_selected] ?? look.currentStyle
-        : look.currentStyle;
+    // The selected finger belongs to the view, not to the undo snapshot.
+    _currentStyle = _all
+        ? look.currentStyle
+        : _styles[_selected] ?? look.currentStyle;
   }
 
   void _addPlan() {
@@ -428,7 +430,7 @@ class _EditorPageState extends State<EditorPage> {
         _plans = plans;
         _activePlanId = id;
         _browsing = null;
-        _applyLook(target.look, matchSelectedNail: true);
+        _applyLook(target.look);
         _coatGestureScope = null;
       });
     } catch (_) {
@@ -506,7 +508,7 @@ class _EditorPageState extends State<EditorPage> {
           other: entry.value.other?.replaceStyle(id, replacement),
         ),
     };
-    _applyLook(_plans[_activePlanId]!.look, matchSelectedNail: true);
+    _applyLook(_plans[_activePlanId]!.look);
   }
 
   Future<void> _restore({bool redo = false}) async {
@@ -1733,6 +1735,13 @@ class _EditorPageState extends State<EditorPage> {
 
   Widget _editor(int count, NailRenderer? renderer, List<int> pending) {
     final practice = _large ? null : _fitPractice(count);
+    final singlePolish =
+        !_all &&
+        !_wearing &&
+        !_original &&
+        !_comparing &&
+        (_large ? !_largeEdges : !_adjust && _tool != _EditorTool.sets);
+    final selected = singlePolish ? _selectedNail : null;
     return Scaffold(
       appBar: _large
           ? _largeBar()
@@ -1844,12 +1853,26 @@ class _EditorPageState extends State<EditorPage> {
                                     },
                                   )
                                 : null;
+                            final selection =
+                                selected != null &&
+                                    selected.enabled &&
+                                    renderer != null
+                                ? PolishSelectionFrame(
+                                    nail: selected,
+                                    shape: _shapes[selected.id],
+                                    length: _shapes.lengthOf(selected.id),
+                                    renderer: renderer,
+                                    view: _photoTransform,
+                                    origin: photoOrigin,
+                                    scale: 1 / photoScale,
+                                  )
+                                : null;
                             return Stack(
                               fit: StackFit.expand,
                               children: [
                                 PhotoViewport(
                                   controller: _photoTransform,
-                                  overlay: frame,
+                                  overlay: frame ?? selection,
                                   pickOverlayDrag: frame?.pickDrag,
                                   enabled:
                                       renderer != null &&
@@ -1937,6 +1960,23 @@ class _EditorPageState extends State<EditorPage> {
                         ),
                       if (_original)
                         Positioned(top: 12, left: 12, child: _tag('原始照片')),
+                      if (singlePolish &&
+                          selected == null &&
+                          count > 0 &&
+                          !_large &&
+                          _tool != _EditorTool.shape)
+                        Positioned(
+                          left: 12,
+                          top: 10,
+                          right: 100,
+                          child: IgnorePointer(
+                            child: FittedBox(
+                              alignment: Alignment.centerLeft,
+                              fit: BoxFit.scaleDown,
+                              child: _tag('轻点照片中的一片指甲'),
+                            ),
+                          ),
+                        ),
                       if (!_comparing)
                         Positioned(
                           key: const ValueKey('hold-original-preview'),
@@ -2429,9 +2469,6 @@ class _EditorPageState extends State<EditorPage> {
               _all = all;
               if (all) _selected = null;
             });
-            if (!all && _selected == null && _tool != _EditorTool.shape) {
-              _message('点选照片中的甲面，再换款或调厚薄');
-            }
           },
           showCheckmark: false,
           shape: const StadiumBorder(),

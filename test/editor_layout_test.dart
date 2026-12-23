@@ -822,6 +822,116 @@ void main() {
     },
   );
 
+  testWidgets(
+    'single-finger polish follows just the tapped nail and its style',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(390, 820);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      await _open(tester, library, twoNails: true);
+      Finder key(String id) => find.byKey(ValueKey(id));
+      Future<void> tap(String id) => _tapVisible(tester, key(id));
+      final frame = key('polish-selection-frame');
+      final hint = find.text('轻点照片中的一片指甲');
+      final viewport = find.byType(PhotoViewport);
+      final box = tester.getRect(viewport);
+      final scale =
+          applyBoxFit(
+            BoxFit.contain,
+            const Size(64, 96),
+            box.size,
+          ).destination.width /
+          64;
+      final first = box.center;
+      final second = first + const Offset(21, 16) * scale;
+      Future<void> pick(Offset p) async {
+        await tester.tapAt(p);
+        await tester.pumpAndSettle();
+      }
+
+      String activeStyle() => tester
+          .widget<InlineStyleBrowser>(find.byType(InlineStyleBrowser))
+          .selectedStyle
+          .id;
+
+      expect(frame, findsNothing);
+      await _tapVisible(tester, find.text('单指'));
+      expect(hint, findsOneWidget);
+      expect(frame, findsNothing);
+      await pick(first);
+      expect(hint, findsNothing);
+      expect(frame, findsOneWidget);
+      expect(_scene(tester).outlines, isFalse);
+      expect((tester.getCenter(frame) - first).distance, lessThan(.1));
+      expect(
+        frame,
+        paints
+          ..path(style: PaintingStyle.stroke, strokeWidth: 4)
+          ..path(style: PaintingStyle.stroke, strokeWidth: 2),
+      );
+      await tap('inline-style-wine');
+      await tap('inline-style-sage');
+      expect(_scene(tester).styles[0]!.id, 'sage');
+      expect(_scene(tester).styles[1]!.id, 'rose');
+      await pick(second);
+      expect(frame, findsOneWidget);
+      expect((tester.getCenter(frame) - second).distance, lessThan(.1));
+      expect(activeStyle(), 'rose');
+      await _tapVisible(tester, find.byTooltip('撤销'));
+      await _until(tester, () => _scene(tester).styles[0]!.id == 'wine');
+      expect(_scene(tester).selectedId, 1);
+      expect(activeStyle(), 'rose');
+      await _tapVisible(tester, find.byTooltip('重做'));
+      await _until(tester, () => _scene(tester).styles[0]!.id == 'sage');
+      expect(activeStyle(), 'rose');
+
+      final view = tester.widget<PhotoViewport>(viewport).controller;
+      final normal = tester.getSize(frame);
+      view.value = _viewAround(box.size.center(Offset.zero), .3, 1.2);
+      await tester.pump();
+      final transformed =
+          box.topLeft +
+          MatrixUtils.transformPoint(view.value, second - box.topLeft);
+      expect((tester.getCenter(frame) - transformed).distance, lessThan(.1));
+      expect(
+        tester.getSize(frame).width - 8,
+        closeTo((normal.width - 8) * 1.2, .1),
+      );
+      view.value = Matrix4.identity();
+      await tester.pump();
+      final hold = await tester.startGesture(
+        tester.getCenter(key('hold-original-preview')),
+      );
+      await tester.pump();
+      expect(frame, findsNothing);
+      await hold.up();
+      await tester.pumpAndSettle();
+      expect(frame, findsOneWidget);
+      await tap('compare-toggle');
+      expect(frame, findsNothing);
+      await tap('compare-toggle');
+      expect(frame, findsOneWidget);
+      await tap('nail-tool-finish');
+      expect(frame, findsOneWidget);
+      await tap('nail-large-view');
+      expect(frame, findsOneWidget);
+      await tap('nail-large-contour');
+      expect(frame, findsNothing);
+      await tap('nail-large-done');
+      expect(frame, findsOneWidget);
+      await _tapVisible(tester, find.text('整手'));
+      expect(frame, findsNothing);
+      await pick(first);
+      expect(frame, findsOneWidget);
+      await pick(first - Offset(0, 30 * scale));
+      expect(frame, findsNothing);
+      expect(_scene(tester).selectedId, isNull);
+      expect(tester.takeException(), isNull);
+      await _close(tester);
+    },
+  );
+
   testWidgets('preview hides recognition marks and keeps manual edge review', (
     tester,
   ) async {
@@ -1024,7 +1134,15 @@ void main() {
     await _until(tester, () => _scene(tester).shapeLengths[0] == .95);
     await pick(32, 16); // well outside the first measured mask
     expect(_scene(tester).selectedId, 0);
+    final frame = find.byKey(const ValueKey('polish-selection-frame'));
+    expect(frame, findsOneWidget);
+    final beforeLength = tester.getSize(frame).height;
+    await tap('polish-length-plus');
+    expect(tester.getSize(frame).height, greaterThan(beforeLength));
+    await tap('polish-length-minus');
+    expect(tester.getSize(frame).height, closeTo(beforeLength, .01));
     await tap('nail-tool-edges');
+    expect(frame, findsNothing);
     await pick(53, 43); // second virtual tip
     expect(_scene(tester).selectedId, 1);
     await pick(32, 16);

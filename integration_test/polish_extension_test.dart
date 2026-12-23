@@ -134,8 +134,31 @@ void main() {
       await tap('polish-length-plus');
       expect(current().shapeLengths[n.id], .54);
       expect(current().shapeLengths[nails.first.id], .49);
+      final selection = find.byKey(const ValueKey('polish-selection-frame'));
+      expect(selection, findsOneWidget);
       await capture('extended');
+      await tap('nail-tool-choose');
+      expect(selection, findsOneWidget);
+      await tester.tap(find.text('整手'));
+      await tester.pumpAndSettle();
+      expect(selection, findsNothing);
+      await tester.tap(find.text('单指'));
+      await tester.pumpAndSettle();
+      expect(selection, findsNothing);
+      await capture('pick');
+      final preview = tester.getRect(find.byType(PhotoViewport));
+      final ratio =
+          applyBoxFit(BoxFit.contain, size, preview.size).destination.width /
+          size.width;
+      await tester.tapAt(
+        preview.center + (n.center - size.center(Offset.zero)) * ratio,
+      );
+      await tester.pumpAndSettle();
+      expect(current().selectedId, n.id);
+      expect(selection, findsOneWidget);
+      await capture('selected');
       await tap('nail-tool-edges');
+      expect(selection, findsNothing);
       await tap('refit-nail');
       for (
         int i = 0;

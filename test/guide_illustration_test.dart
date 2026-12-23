@@ -5,12 +5,16 @@ import 'package:offline_nail_demo/models/polish_shape.dart';
 import 'package:offline_nail_demo/models/press_on.dart';
 import 'package:offline_nail_demo/models/press_on_card.dart';
 import 'package:offline_nail_demo/widgets/guide_illustration.dart';
+import 'package:offline_nail_demo/widgets/polish_selection_frame.dart';
 
 void main() {
   test('guide distinguishes virtual extension from measured nail length', () {
     final shapeSteps = GuideTopic.nailStyles.steps.join();
     for (final term in [
       '延长的甲尖',
+      '四角框',
+      '点「单指」',
+      '取消选中',
       '缩短',
       '拉长',
       '${(PolishShapes.minLength * 100).round()}% 至 ${(PolishShapes.maxLength * 100).round()}%',
@@ -26,6 +30,7 @@ void main() {
       expect(edgeSteps, contains(term));
     }
     expect(GuideTopic.nailDetail.steps.join(), contains('真实甲缘'));
+    expect(GuideTopic.nailEffects.steps.join(), contains('四角框'));
   });
 
   test(
@@ -94,7 +99,12 @@ void main() {
       }
       expect(find.text('薄涂'), findsNothing);
       expect(find.text('厚涂'), findsNothing);
+      final marker = find.byWidgetPredicate(
+        (widget) => widget is CustomPaint && widget.painter is PolishCorners,
+      );
+      expect(marker, findsNothing);
       await show(GuideTopic.nailStyles);
+      expect(marker, findsOneWidget);
       for (final caption in [
         '款式',
         '甲型',
@@ -116,6 +126,7 @@ void main() {
       }
       expect(find.text('拉长'), findsNothing);
       await show(GuideTopic.nailEffects);
+      expect(marker, findsOneWidget);
       for (final caption in ['款式', '效果', '薄涂', '厚涂']) {
         expect(find.text(caption), findsOneWidget);
       }

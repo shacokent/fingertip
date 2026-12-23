@@ -172,6 +172,25 @@ class NailRenderer extends ChangeNotifier {
     length: length,
   );
 
+  /// Visible bounds in the nail's local axes, relative to its centre. The
+  /// measured mask may have padding or move under a previously fitted tip.
+  Rect polishBounds(NailRegion nail, PolishShape shape, double length) {
+    var bounds = _bounds[nail.id] ?? const Rect.fromLTWH(0, 0, 1, 1);
+    final profile = profileFor(nail, shape, length: length);
+    if (profile != null) {
+      final bed = profile.bed;
+      bounds = bounds.expandToInclude(
+        Rect.fromLTRB(bed.left, bed.top - profile.growth, bed.right, bed.top),
+      );
+    }
+    return Rect.fromLTRB(
+      (bounds.left - .5) * nail.width,
+      (bounds.top - .5) * nail.height,
+      (bounds.right - .5) * nail.width,
+      (bounds.bottom - .5) * nail.height,
+    );
+  }
+
   bool hitsShape(
     NailRegion nail,
     PolishShape? shape,

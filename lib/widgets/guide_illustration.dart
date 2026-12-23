@@ -5,6 +5,7 @@ import '../models/polish_shape.dart';
 import '../models/press_on.dart';
 import '../services/press_on_art.dart';
 import 'makeup_style_illustration.dart';
+import 'polish_selection_frame.dart';
 import 'polish_shape_picker.dart';
 
 const _wine = Color(0xff873d52);
@@ -89,7 +90,13 @@ class GuideIllustration extends StatelessWidget {
                       painter: PolishShapePainter(shape),
                     ),
                 ]),
-                Align(alignment: const Alignment(0, -.55), child: _tap()),
+                _overlay(
+                  const CustomPaint(
+                    size: Size(49, 82),
+                    painter: PolishCorners(),
+                  ),
+                  Align(alignment: const Alignment(0, -.55), child: _tap()),
+                ),
               ),
             ),
           ],
@@ -139,7 +146,10 @@ class GuideIllustration extends StatelessWidget {
         ],
       ),
       GuideTopic.nailEffects => (
-        _nails([const Color(0xffe6abb3), _rose, _wine], width: 43),
+        _overlay(
+          _nails([const Color(0xffe6abb3), _rose, _wine], width: 43),
+          const CustomPaint(size: Size(43, 65), painter: PolishCorners()),
+        ),
         [
           _path('款式', '效果'),
           _row([
